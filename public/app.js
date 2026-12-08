@@ -3046,6 +3046,9 @@
     es.addEventListener('stickers-changed', () => {
       refreshLibrary();
     });
+    es.addEventListener('game-awards-changed', () => {
+      loadGameAwards();
+    });
     es.addEventListener('typing', (evt) => {
       const { name } = JSON.parse(evt.data);
       if (name && !sameName(name, myName())) showTyping(name);
@@ -3189,6 +3192,7 @@
     // Atalhos de reação, coleção de figurinhas/GIFs e recursos opcionais do
     // servidor. Não segura a primeira pintura: as mensagens vêm em paralelo.
     loadBoot();
+    loadGameAwards();
     await loadMessages();
     connectStream();
     textInput.focus();
@@ -7563,6 +7567,263 @@
   vaultPreviewHeart.addEventListener('click', () => {
     if (vaultPreviewItem) openHeartEditor(vaultPreviewItem);
   });
+
+
+  // =====================================================================
+  // Enquete do The Game Awards (v58)
+  //
+  // Cada um vota, em segredo, em quem acha que vai ganhar em cada
+  // categoria. O voto do outro lado só aparece (ao lado de quem ganhou de
+  // verdade) depois que o resultado oficial daquela categoria é marcado -
+  // e só quem tem o papel de dono (mesma pessoa do Cofre/coração) consegue
+  // marcar. Antes disso dá só pra ver QUE o outro já votou, nunca em quem
+  // (servidor: gameAwardsPublic() em server.js já esconde isso). Banner
+  // fora do cabeçalho de propósito - o cabeçalho já não tinha espaço
+  // sobrando pros ícones + o texto de presença.
+  // =====================================================================
+  const gaBanner = document.getElementById('ga-banner');
+  const gaBannerText = document.getElementById('ga-banner-text');
+  const gaPanel = document.getElementById('game-awards-panel');
+  const gaBack = document.getElementById('ga-back');
+  const gaScoreEl = document.getElementById('ga-score');
+  const gaDeadlineEl = document.getElementById('ga-deadline');
+  const gaList = document.getElementById('ga-list');
+
+  let gaState = null;
+
+  function isGaPanelOpen() {
+    return !!gaPanel && !gaPanel.classList.contains('hidden');
+  }
+
+  async function loadGameAwards() {
+    if (!myName() || !gaBanner) return;
+    try {
+      const res = await fetch(api(`/api/game-awards?name=${encodeURIComponent(myName())}`));
+      if (!res.ok) return;
+      gaState = await res.json();
+      renderGaBanner();
+      if (isGaPanelOpen()) renderGaPanel();
+    } catch (e) {
+      // sem rede: banner/painel ficam com o que já tinham
+    }
+  }
+
+  function gaMyScore() {
+    if (!gaState) return null;
+    const mine = (gaState.score || []).find((s) => sameName(s.name, myName()));
+    const other = (gaState.score || []).find((s) => !sameName(s.name, myName()));
+    return { mine: mine ? mine.score : 0, other: other ? other.score : 0 };
+  }
+
+  function renderGaBanner() {
+    if (!gaBanner) return;
+    if (!gaState || !gaState.showBanner) {
+      gaBanner.classList.add('hidden');
+      return;
+    }
+    gaBanner.classList.remove('hidden');
+    const myVotesCount = Object.keys(gaState.myVotes || {}).length;
+    if (gaState.decided > 0) {
+      const sc = gaMyScore();
+      gaBannerText.textContent = `🏆 The Game Awards — placar ${sc.mine} x ${sc.other} (${gaState.decided}/${gaState.total} categorias decididas)`;
+    } else if (gaState.votingOpen) {
+      gaBannerText.textContent = `🏆 The Game Awards — você votou em ${myVotesCount}/${gaState.total}. Toque pra palpitar!`;
+    } else {
+      gaBannerText.textContent = '🏆 The Game Awards — votação encerrada, esperando os resultados';
+    }
+  }
+
+  function gaDeadlineText() {
+    if (!gaState) return '';
+    if (gaState.decided > 0 && !gaState.votingOpen) return 'A votação encerrou - acompanhe os resultados abaixo.';
+    if (!gaState.votingOpen) return 'A votação encerrou.';
+    const d = new Date(gaState.votingDeadline);
+    const day = d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' });
+    return `Dá pra trocar o palpite até a cerimônia começar, dia ${day}.`;
+  }
+
+  function buildGaCategory(cat) {
+    const wrap = document.createElement('div');
+    wrap.className = 'ga-cat';
+    wrap.dataset.id = cat.id;
+
+    const head = document.createElement('div');
+    head.className = 'ga-cat-head';
+    const name = document.createElement('span');
+    name.className = 'ga-cat-name';
+    name.textContent = cat.name;
+    head.appendChild(name);
+
+    const winnerIdx = gaState.results ? gaState.results[cat.id] : undefined;
+    const decided = typeof winnerIdx === 'number';
+    if (decided) {
+      const badge = document.createElement('span');
+      badge.className = 'ga-decided-badge';
+      badge.textContent = 'decidido';
+      head.appendChild(badge);
+    }
+    wrap.appendChild(head);
+
+    const revealed = gaState.revealed && gaState.revealed[cat.id];
+    const myVote = gaState.myVotes ? gaState.myVotes[cat.id] : undefined;
+    const otherVoted = !!(gaState.voted && gaState.voted[cat.id]);
+    const votingLocked = decided || !gaState.votingOpen;
+
+    const nomList = document.createElement('div');
+    nomList.className = 'ga-nominees';
+    cat.nominees.forEach((nomineeName, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ga-nominee';
+      btn.dataset.idx = String(idx);
+      const label = document.createElement('span');
+      label.className = 'ga-nominee-label';
+      label.textContent = nomineeName;
+      btn.appendChild(label);
+
+      if (decided && idx === winnerIdx) btn.classList.add('is-winner');
+      if (myVote === idx) btn.classList.add('is-mine');
+      if (decided && myVote === idx && idx !== winnerIdx) btn.classList.add('is-wrong');
+
+      if (revealed) {
+        const marks = Object.keys(revealed).filter((person) => revealed[person] === idx);
+        if (marks.length) {
+          const who = document.createElement('span');
+          who.className = 'ga-nominee-who';
+          who.textContent = marks.join(', ');
+          btn.appendChild(who);
+        }
+      }
+
+      if (votingLocked) btn.disabled = true;
+      nomList.appendChild(btn);
+    });
+    wrap.appendChild(nomList);
+
+    const foot = document.createElement('div');
+    foot.className = 'ga-cat-foot';
+    if (!decided) {
+      const status = document.createElement('span');
+      status.className = 'ga-cat-status';
+      if (myVote !== undefined && otherVoted) status.textContent = 'os dois já votaram';
+      else if (myVote !== undefined) status.textContent = 'você votou — esperando o outro';
+      else if (otherVoted) status.textContent = 'o outro já votou';
+      else status.textContent = gaState.votingOpen ? 'ninguém votou ainda' : 'votação encerrada';
+      foot.appendChild(status);
+    } else {
+      foot.appendChild(document.createElement('span'));
+    }
+    if (gaState.canSetResults) {
+      const sel = document.createElement('select');
+      sel.className = 'ga-owner-select';
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = '— marcar vencedor —';
+      sel.appendChild(none);
+      cat.nominees.forEach((nomineeName, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = nomineeName;
+        if (winnerIdx === idx) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      foot.appendChild(sel);
+    }
+    wrap.appendChild(foot);
+
+    return wrap;
+  }
+
+  function renderGaPanel() {
+    if (!gaState || !gaList) return;
+    if (gaState.decided > 0) {
+      const sc = gaMyScore();
+      gaScoreEl.textContent = `Placar: você ${sc.mine} x ${sc.other} — ${gaState.decided}/${gaState.total} categorias decididas`;
+    } else {
+      gaScoreEl.textContent = `${gaState.total} categorias no total`;
+    }
+    gaDeadlineEl.textContent = gaDeadlineText();
+    const frag = document.createDocumentFragment();
+    for (const cat of gaState.categories) frag.appendChild(buildGaCategory(cat));
+    gaList.replaceChildren(frag);
+  }
+
+  function openGaPanel() {
+    if (!gaPanel) return;
+    gaPanel.classList.remove('hidden');
+    if (gaState) renderGaPanel();
+    else loadGameAwards();
+  }
+
+  function closeGaPanel() {
+    if (gaPanel) gaPanel.classList.add('hidden');
+  }
+
+  if (gaBanner) gaBanner.addEventListener('click', openGaPanel);
+  if (gaBack) gaBack.addEventListener('click', closeGaPanel);
+
+  if (gaList) {
+    gaList.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.ga-nominee');
+      if (!btn || btn.disabled) return;
+      if (!myName()) {
+        focusNameInput();
+        return;
+      }
+      const catEl = btn.closest('.ga-cat');
+      const categoryId = catEl.dataset.id;
+      const nomineeIndex = Number(btn.dataset.idx);
+      const nomineeButtons = catEl.querySelectorAll('.ga-nominee');
+      nomineeButtons.forEach((b) => { b.disabled = true; });
+      try {
+        const res = await fetch(api('/api/game-awards/vote'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requesterName: myName(), categoryId, nomineeIndex }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          toast((data && data.message) || 'Não foi possível votar.');
+          nomineeButtons.forEach((b) => { b.disabled = false; });
+          return;
+        }
+        gaState = data.state;
+        renderGaBanner();
+        renderGaPanel();
+      } catch (err) {
+        toast('Erro de conexão.');
+        nomineeButtons.forEach((b) => { b.disabled = false; });
+      }
+    });
+
+    gaList.addEventListener('change', async (e) => {
+      const sel = e.target.closest('.ga-owner-select');
+      if (!sel) return;
+      const catEl = sel.closest('.ga-cat');
+      const categoryId = catEl.dataset.id;
+      const nomineeIndex = sel.value === '' ? null : Number(sel.value);
+      sel.disabled = true;
+      try {
+        const res = await fetch(api('/api/game-awards/result'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: myName(), categoryId, nomineeIndex }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          toast((data && data.message) || 'Não foi possível marcar o resultado.');
+          sel.disabled = false;
+          return;
+        }
+        gaState = data.state;
+        renderGaBanner();
+        renderGaPanel();
+      } catch (err) {
+        toast('Erro de conexão.');
+        sel.disabled = false;
+      }
+    });
+  }
 
 
   checkAuth();
