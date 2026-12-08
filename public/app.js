@@ -562,6 +562,30 @@
     return p.lastSeen ? `visto por último ${fmtAgo(p.lastSeen)}` : 'offline';
   }
 
+  // Versão curta pro texto do cabeçalho: no iPhone 16 normal (mais estreito
+  // que o Plus/Pro Max) "Teo · ausente · parado hoje às 14:32" não cabe do
+  // lado dos ícones e cortava no meio. A versão completa continua no "Quem
+  // está aqui" (tem mais espaço) e no title (tooltip) do botão.
+  function fmtAgoShort(ts) {
+    const diff = Date.now() - ts;
+    if (diff < 60000) return 'agora';
+    const min = Math.round(diff / 60000);
+    if (min < 60) return `há ${min}min`;
+    const hhmm = fmtTime(ts);
+    if (dateKey(ts) === dateKey(Date.now())) return hhmm;
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    if (dateKey(ts) === dateKey(y.getTime())) return `ontem ${hhmm}`;
+    const d = new Date(ts);
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).replace('.', '');
+  }
+
+  function personStatusTextShort(p) {
+    if (p.state === 'online') return 'online';
+    if (p.state === 'away') return p.lastSeen ? `ausente ${fmtAgoShort(p.lastSeen)}` : 'ausente';
+    return p.lastSeen ? `visto ${fmtAgoShort(p.lastSeen)}` : 'offline';
+  }
+
   function applyPresence(snap) {
     if (!snap) return;
     if (!Array.isArray(snap.people)) {
@@ -583,12 +607,13 @@
       presenceDotEl.classList.toggle('offline', state === 'offline');
       presenceDotEl.classList.toggle('away', state === 'away');
     }
-    const text = top ? `${top.name} · ${personStatusText(top)}` : 'ninguém mais por aqui ainda';
+    const shortText = top ? `${top.name} · ${personStatusTextShort(top)}` : 'ninguém por aqui';
+    const fullText = top ? `${top.name} · ${personStatusText(top)}` : 'ninguém mais por aqui ainda';
     if (presenceTextEl) {
-      presenceTextEl.textContent = text;
+      presenceTextEl.textContent = shortText;
       presenceTextEl.dataset.state = state;
     }
-    if (presenceBtn) presenceBtn.title = `${text} — toque pra ver quem está aqui`;
+    if (presenceBtn) presenceBtn.title = `${fullText} — toque pra ver quem está aqui`;
   }
   setInterval(() => {
     renderPresenceHeader();
