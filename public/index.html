@@ -82,6 +82,15 @@
     </div>
   </header>
 
+  <!-- Banner da enquete do The Game Awards (v58): aparece só enquanto o
+       evento está "quente" (da criação até um tempo depois dos resultados
+       saírem), full-width ABAIXO do cabeçalho em vez de mais um ícone ali -
+       o cabeçalho já não tinha espaço sobrando (ver o ajuste do texto de
+       presença, mais acima, feito por causa disso mesmo). -->
+  <button type="button" id="ga-banner" class="ga-banner hidden">
+    <span id="ga-banner-text"></span>
+  </button>
+
   <div id="loading-older" class="loading-older hidden">
     <span class="spin-dot"></span>
     <span>carregando mensagens anteriores</span>
@@ -348,6 +357,26 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.7L12 16.8l-5.1 2.7 1-5.7-4.1-4 5.7-.8L12 3.8Z"/></svg>
       <p>Nenhuma mensagem favorita ainda.<br>Segure uma mensagem e toque em “Favoritar”.</p>
     </div>
+  </div>
+</div>
+
+<!-- Enquete do The Game Awards (v58): cada um vota, em segredo, em quem
+     acha que vai ganhar em cada categoria; o palpite do outro só aparece
+     depois que o resultado oficial é marcado (só quem tem o papel de dono
+     do cofre consegue marcar). Mesmo esqueleto dos outros painéis. -->
+<div id="game-awards-panel" class="media-panel hidden">
+  <header class="chat-header">
+    <button type="button" id="ga-back" class="icon-btn" title="Voltar para a conversa" aria-label="Voltar para a conversa">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>
+    </button>
+    <span class="title">The Game Awards</span>
+  </header>
+  <div id="ga-scroll" class="media-scroll">
+    <div id="ga-summary" class="ga-summary">
+      <div id="ga-score" class="ga-score"></div>
+      <div id="ga-deadline" class="ga-deadline"></div>
+    </div>
+    <div id="ga-list" class="ga-list"></div>
   </div>
 </div>
 
