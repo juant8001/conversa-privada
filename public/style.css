@@ -3225,3 +3225,96 @@ body::before {
 }
 .heart-ink.is-fading { opacity: 0; }
 .heart-ink.is-done { opacity: 0; transition-duration: 0.4s; }
+
+/* ---- v58: enquete do The Game Awards ---- */
+.ga-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 18px;
+  padding-left: calc(18px + env(safe-area-inset-left));
+  padding-right: calc(18px + env(safe-area-inset-right));
+  background: linear-gradient(135deg, rgba(226,137,106,0.16), rgba(169,143,210,0.16));
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ga-banner:hover { filter: brightness(1.1); }
+.ga-banner:active { transform: scale(0.99); }
+.ga-banner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ga-summary { padding: 16px 18px 8px; flex-shrink: 0; }
+.ga-score { font-size: 15.5px; font-weight: 700; color: var(--ink); }
+.ga-deadline { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+
+.ga-list { display: flex; flex-direction: column; }
+
+.ga-cat { padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.ga-cat-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ga-cat-name { font-weight: 650; color: var(--ink); flex: 1; font-size: 14.5px; }
+.ga-decided-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #63c07a;
+  background: rgba(99,192,122,0.15);
+  border-radius: 6px;
+  padding: 3px 7px;
+  flex-shrink: 0;
+}
+
+.ga-nominees { display: flex; flex-direction: column; gap: 6px; }
+.ga-nominee {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255,255,255,0.03);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ga-nominee:not(:disabled) { cursor: pointer; }
+.ga-nominee:disabled { cursor: default; }
+@media (hover: hover) {
+  .ga-nominee:not(:disabled):hover { background: rgba(255,255,255,0.07); }
+}
+.ga-nominee:not(:disabled):active { transform: scale(0.98); }
+.ga-nominee.is-mine { border-color: var(--accent); }
+.ga-nominee.is-winner { border-color: #63c07a; background: rgba(99,192,122,0.12); }
+.ga-nominee.is-wrong { opacity: 0.55; }
+.ga-nominee-label { flex: 1; }
+.ga-nominee-who { font-size: 11.5px; color: var(--muted); font-weight: 650; white-space: nowrap; flex-shrink: 0; }
+
+.ga-cat-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.ga-cat-status { font-size: 12px; color: var(--muted); }
+.ga-owner-select {
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-2);
+  background: rgba(169,143,210,0.12);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  -webkit-appearance: none;
+  appearance: none;
+  max-width: 55%;
+}
