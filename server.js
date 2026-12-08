@@ -24,6 +24,7 @@ const waLinks = require('./lib/whatsapp-links');
 const vault = require('./lib/vault');
 const audioCompat = require('./lib/audio-compat');
 const { imageSize } = require('./lib/image-size');
+const gameAwardsData = require('./lib/game-awards');
 
 const PORT = parseInt(process.env.PORT || '4177', 10);
 // Default fica em 127.0.0.1 (só a própria máquina). Setar HOST=0.0.0.0 expõe
@@ -2338,6 +2339,131 @@ roomRouter.post('/api/vault/send', requireAuth, async (req, res) => {
   }
 });
 
+
+// ===== Enquete do The Game Awards (v58) =====
+// Cada um vota em quem acha que ganha, por categoria (data.gameAwards.votes,
+// uma entrada por pessoa+categoria). Só dá pra trocar o voto enquanto essa
+// categoria não tem resultado batido e antes do prazo geral de votação
+// (gameAwardsData.VOTING_DEADLINE - o horário do show). O resultado oficial
+// só quem é VAULT_OWNER bate (mesmo "dono" do cofre e do coração - evita
+// alguém marcar errado pra "ganhar" a aposta). Uma vez com resultado, os
+// dois palpites daquela categoria aparecem pros dois; antes disso, cada um
+// só vê o próprio (pra não copiar o do outro).
+function gameAwardsState(data) {
+  if (!data.gameAwards || typeof data.gameAwards !== 'object') data.gameAwards = {};
+  if (!Array.isArray(data.gameAwards.votes)) data.gameAwards.votes = [];
+  if (!data.gameAwards.results || typeof data.gameAwards.results !== 'object') data.gameAwards.results = {};
+  return data.gameAwards;
+}
+
+function gameAwardsPublic(data, forName) {
+  const g = gameAwardsState(data);
+  const now = Date.now();
+  const myVotes = {};
+  const voted = {};
+  const revealed = {};
+  const scoreMap = new Map(); // nome (minúsculo) -> { name, score }
+  let decided = 0;
+  for (const cat of gameAwardsData.CATEGORIES) {
+    const catVotes = g.votes.filter((v) => v.categoryId === cat.id);
+    const mine = catVotes.find((v) => sameSender(v.name, forName));
+    if (mine) myVotes[cat.id] = mine.nomineeIndex;
+    voted[cat.id] = catVotes.some((v) => !sameSender(v.name, forName));
+    const winner = g.results[cat.id];
+    if (typeof winner === 'number') {
+      decided += 1;
+      const entry = {};
+      for (const v of catVotes) entry[v.name] = v.nomineeIndex;
+      revealed[cat.id] = entry;
+      for (const v of catVotes) {
+        const key = String(v.name || '').trim().toLowerCase();
+        if (!key) continue;
+        if (!scoreMap.has(key)) scoreMap.set(key, { name: v.name, score: 0 });
+        if (v.nomineeIndex === winner) scoreMap.get(key).score += 1;
+      }
+    }
+  }
+  return {
+    event: gameAwardsData.EVENT_NAME,
+    votingOpen: now < gameAwardsData.VOTING_DEADLINE,
+    votingDeadline: gameAwardsData.VOTING_DEADLINE,
+    showBanner: now < gameAwardsData.BANNER_HIDE_AT,
+    categories: gameAwardsData.CATEGORIES,
+    myVotes,
+    voted,
+    results: g.results,
+    revealed,
+    score: [...scoreMap.values()],
+    decided,
+    total: gameAwardsData.CATEGORIES.length,
+    canSetResults: vault.isOwner(forName),
+  };
+}
+
+roomRouter.get('/api/game-awards', requireAuth, (req, res) => {
+  const name = cleanSender(req.query && req.query.name);
+  if (!name) return res.status(400).json({ error: 'invalid' });
+  try {
+    const data = loadStoreOnly(req);
+    res.json(gameAwardsPublic(data, name));
+  } catch (e) {
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
+roomRouter.post('/api/game-awards/vote', requireAuth, express.json(), (req, res) => {
+  const body = req.body || {};
+  const name = cleanSender(body.requesterName);
+  const cat = gameAwardsData.CATEGORIES.find((c) => c.id === body.categoryId);
+  const nomineeIndex = body.nomineeIndex;
+  if (!name || !cat || !Number.isInteger(nomineeIndex) || nomineeIndex < 0 || nomineeIndex >= cat.nominees.length) {
+    return res.status(400).json({ error: 'invalid' });
+  }
+  if (Date.now() >= gameAwardsData.VOTING_DEADLINE) {
+    return res.status(409).json({ error: 'voting_closed', message: 'A votação já fechou.' });
+  }
+  try {
+    const data = loadWithSessionKey(req);
+    const g = gameAwardsState(data);
+    if (typeof g.results[cat.id] === 'number') {
+      return res.status(409).json({ error: 'category_decided', message: 'Essa categoria já tem resultado.' });
+    }
+    const i = g.votes.findIndex((v) => v.categoryId === cat.id && sameSender(v.name, name));
+    if (i >= 0) g.votes[i] = { name, categoryId: cat.id, nomineeIndex, ts: Date.now() };
+    else g.votes.push({ name, categoryId: cat.id, nomineeIndex, ts: Date.now() });
+    store.persist(req.session.key, data);
+    bus.emit('game-awards-changed', { categoryId: cat.id });
+    res.json({ ok: true, state: gameAwardsPublic(data, name) });
+  } catch (e) {
+    console.error(e);
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
+roomRouter.post('/api/game-awards/result', requireAuth, express.json(), (req, res) => {
+  const body = req.body || {};
+  if (!vaultOwnerGate(res, body.name)) return;
+  const cat = gameAwardsData.CATEGORIES.find((c) => c.id === body.categoryId);
+  if (!cat) return res.status(400).json({ error: 'invalid' });
+  const nomineeIndex = body.nomineeIndex;
+  const clearing = nomineeIndex === null;
+  if (!clearing && (!Number.isInteger(nomineeIndex) || nomineeIndex < 0 || nomineeIndex >= cat.nominees.length)) {
+    return res.status(400).json({ error: 'invalid' });
+  }
+  try {
+    const data = loadWithSessionKey(req);
+    const g = gameAwardsState(data);
+    if (clearing) delete g.results[cat.id];
+    else g.results[cat.id] = nomineeIndex;
+    store.persist(req.session.key, data);
+    bus.emit('game-awards-changed', { categoryId: cat.id, result: true });
+    res.json({ ok: true, state: gameAwardsPublic(data, cleanSender(body.name)) });
+  } catch (e) {
+    console.error(e);
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
 // ===== Busca de GIF (GIPHY, opcional) =====
 function isAllowedGifUrl(raw) {
   let u;
@@ -2580,6 +2706,7 @@ roomRouter.post('/api/clear', requireAuth, (req, res) => {
       preserved.heartPhoto = data.heartPhoto;
       keepIds.add(data.heartPhoto.mediaId);
     }
+    if (data.gameAwards) preserved.gameAwards = data.gameAwards;
     store.clearAll(req.session.key, preserved, keepIds);
     bus.emit('cleared', {});
     res.json({ ok: true });
@@ -2880,7 +3007,7 @@ roomRouter.get('/api/stream', requireAuth, (req, res) => {
 
   // Eventos que são só "repasse cru" pro cliente: favoritar, mudança na
   // coleção de figurinhas/GIFs e "digitando…".
-  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed'].map((name) => {
+  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed', 'game-awards-changed'].map((name) => {
     const fn = (payload) => {
       res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
