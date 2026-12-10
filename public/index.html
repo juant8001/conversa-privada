@@ -382,6 +382,16 @@
 
 <div id="toast" class="toast hidden"></div>
 
+<!-- Visualização única aberta em tela cheia (v59). Separada do lightbox de
+     propósito: fechar aqui encerra a mídia de vez. -->
+<div id="ephemeral-viewer" class="ephemeral-viewer hidden" role="dialog" aria-modal="true" aria-label="Visualização única">
+  <div id="ephemeral-viewer-stage" class="ephemeral-viewer-stage"></div>
+  <span id="ephemeral-viewer-count" class="ephemeral-viewer-count"></span>
+  <button type="button" id="ephemeral-viewer-close" class="lightbox-close" title="Fechar" aria-label="Fechar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  </button>
+</div>
+
 <div id="lightbox" class="lightbox hidden">
   <button id="lightbox-close" class="lightbox-close" title="Fechar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>

@@ -109,6 +109,10 @@ endpoint, `scheduleExpiry`, and `reconcileEphemeral` in `server.js`:
   to a restart — it catches up any window that finished while the process wasn't
   running, and re-arms live timers for windows still open.
 - Ephemeral media is **never** included in the export zip, in any state.
+- **Client (v59)**: opened media always goes to `#ephemeral-viewer` (full
+  screen, z-index 85), never inside the bubble. `openEphemeralViewer` /
+  `closeEphemeralViewer`; X, Esc or the video ending call `view-done` (gone for
+  good, photos too). `applyDeletedPlaceholder` and `cleared` close it.
 
 ### Other message behaviors
 

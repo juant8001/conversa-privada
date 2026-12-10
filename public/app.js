@@ -71,6 +71,10 @@
   const lightbox = document.getElementById('lightbox');
   const lightboxContent = document.getElementById('lightbox-content');
   const lightboxClose = document.getElementById('lightbox-close');
+  const ephemeralViewer = document.getElementById('ephemeral-viewer');
+  const ephemeralViewerStage = document.getElementById('ephemeral-viewer-stage');
+  const ephemeralViewerCount = document.getElementById('ephemeral-viewer-count');
+  const ephemeralViewerClose = document.getElementById('ephemeral-viewer-close');
   const mediaBtn = document.getElementById('media-btn');
   const mediaPanel = document.getElementById('media-panel');
   const mediaBack = document.getElementById('media-back');
@@ -2006,7 +2010,7 @@
         }
         return;
       }
-      revealEphemeralBubble(bubble, data.message, data.remainingMs, data.closesOnEnd);
+      openEphemeralViewer(bubble, data.message, data.remainingMs, data.closesOnEnd);
     } catch (err) {
       toast('Erro de conexão ao abrir a mídia.');
       bubble.classList.remove('is-opening');
@@ -2014,69 +2018,105 @@
     }
   }
 
-  // Swaps the locked placeholder for the real media (server just revealed
-  // the mediaId in its direct response to POST .../view) and starts a
-  // local countdown for the rest of the window. The authoritative removal
-  // still comes from the server's own "message-deleted" broadcast a few
-  // seconds later (applyDeletedPlaceholder is idempotent), so this local
-  // countdown reaching zero is just the visible half of that.
-  function revealEphemeralBubble(bubble, m, remainingMs, closesOnEnd) {
-    bubble.classList.remove('ephemeral-locked', 'is-interactive', 'is-opening');
-    bubble.replaceChildren();
-    buildBubbleContent(bubble, m);
+  // Visualização única em tela cheia (v59). O servidor acabou de revelar o
+  // mediaId na resposta do POST .../view: a mídia abre no #ephemeral-viewer,
+  // por cima de tudo, e nunca dentro do balão. O balão só vira "Vendo...".
+  // Quem manda sumir de verdade continua sendo o servidor (message-deleted,
+  // que passa por applyDeletedPlaceholder e fecha o visualizador); a contagem
+  // daqui é só a metade visível disso.
+  let ephemeralView = null; // { id, finish, cleanup } enquanto aberto
 
-    const countdown = document.createElement('span');
-    countdown.className = 'ephemeral-countdown';
-    const wrap = bubble.querySelector('.bubble-media-wrap');
-    (wrap || bubble).appendChild(countdown);
+  function openEphemeralViewer(bubble, m, remainingMs, closesOnEnd) {
+    closeEphemeralViewer();
+    bubble.classList.remove('is-interactive', 'is-opening');
+    const label = bubble.querySelector('.ephemeral-label');
+    if (label) label.textContent = 'Vendo...';
+    // Teclado do celular aberto cobriria metade da tela cheia.
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
 
-    // Vídeo (v54): nada de contagem de 10s cortando no meio. Fica até o
-    // vídeo terminar, a pessoa tocar em "Fechar" ou sair da página - aí avisa
-    // o servidor (view-done) e some. remainingMs é só o teto de segurança.
-    if (closesOnEnd && m.type === 'video') {
-      countdown.classList.add('is-video');
-      countdown.textContent = 'some ao terminar';
-      const vid = bubble.querySelector('video');
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'ephemeral-close';
-      closeBtn.textContent = 'Fechar';
-      (wrap || bubble).appendChild(closeBtn);
-      let finished = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(cap);
-        window.removeEventListener('pagehide', finish);
+    const isVideo = m.type === 'video';
+    const untilEnd = !!closesOnEnd && isVideo;
+    const el = document.createElement(isVideo ? 'video' : 'img');
+    el.className = 'ephemeral-viewer-media';
+    if (isVideo) {
+      el.controls = true;
+      el.preload = 'auto';
+      el.playsInline = true;
+    } else {
+      el.alt = 'Foto de visualização única';
+      el.draggable = false;
+    }
+    const ready = () => ephemeralViewer.classList.remove('is-loading');
+    el.addEventListener(isVideo ? 'loadeddata' : 'load', ready, { once: true });
+    el.addEventListener('error', ready, { once: true });
+
+    const total = Math.max(remainingMs || 0, 1000);
+    const endsAt = Date.now() + total;
+    let tick = null;
+    let cap = null;
+    const view = {
+      id: m.id,
+      // Terminou de ver (vídeo acabou, tocou no X, Esc): avisa o servidor e
+      // some já, sem esperar o resto da janela.
+      finish() {
+        if (ephemeralView !== view) return;
+        closeEphemeralViewer();
         finishEphemeralView(m.id);
+      },
+      cleanup() {
+        clearInterval(tick);
+        clearTimeout(cap);
+        window.removeEventListener('pagehide', view.finish);
+      },
+    };
+    ephemeralView = view;
+
+    if (untilEnd) {
+      // Vídeo (v54): sem contagem cortando no meio. Fica até terminar, fechar
+      // ou sair da página. remainingMs é só o teto de segurança.
+      ephemeralViewerCount.textContent = 'some ao terminar';
+      el.addEventListener('ended', view.finish);
+      window.addEventListener('pagehide', view.finish);
+      cap = setTimeout(view.finish, total);
+    } else {
+      const paint = () => {
+        const left = Math.ceil((endsAt - Date.now()) / 1000);
+        if (left <= 0) {
+          applyDeletedPlaceholder(m.id, true);
+          return;
+        }
+        ephemeralViewerCount.textContent = `${left}s`;
       };
-      const cap = setTimeout(finish, Math.max(remainingMs || 0, 1000));
-      if (vid) {
-        vid.preload = 'auto';
-        vid.playsInline = true;
-        vid.addEventListener('ended', finish);
-        vid.play().catch(() => {});
-      }
-      closeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        finish();
-      });
-      window.addEventListener('pagehide', finish);
-      return;
+      tick = setInterval(paint, 250);
+      paint();
     }
 
-    let remaining = Math.max(Math.round((remainingMs || 0) / 1000), 1);
-    countdown.textContent = `${remaining}s`;
-    const tick = setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
-        clearInterval(tick);
-        applyDeletedPlaceholder(m.id, true);
-        return;
-      }
-      countdown.textContent = `${remaining}s`;
-    }, 1000);
+    ephemeralViewer.classList.toggle('is-video', isVideo);
+    ephemeralViewer.classList.add('is-loading');
+    ephemeralViewer.classList.remove('hidden');
+    ephemeralViewerStage.replaceChildren(el);
+    el.src = api(`/api/media/${m.mediaId}`);
+    ephemeralViewerClose.focus({ preventScroll: true });
+    if (isVideo) el.play().catch(() => {});
   }
+
+  // Só fecha a tela (não avisa o servidor - quem faz isso é o finish()).
+  function closeEphemeralViewer() {
+    if (!ephemeralView) return;
+    ephemeralView.cleanup();
+    ephemeralView = null;
+    const vid = ephemeralViewerStage.querySelector('video');
+    if (vid) {
+      // Sem isto o Safari pode seguir tocando o som depois de sair do DOM.
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+    }
+    ephemeralViewerStage.replaceChildren();
+    ephemeralViewer.classList.add('hidden');
+  }
+
+  ephemeralViewerClose.addEventListener('click', () => { if (ephemeralView) ephemeralView.finish(); });
 
   function renderMessage(m, opts) {
     if (renderedIds.has(m.id)) return;
@@ -2255,6 +2295,8 @@
   }
 
   function applyDeletedPlaceholder(id, expiredEphemeral, deletedBy) {
+    // Expirou (ou apagaram) com a mídia aberta em tela cheia: fecha junto.
+    if (ephemeralView && ephemeralView.id === id) closeEphemeralViewer();
     const row = messagesEl.querySelector(`[data-id="${id}"]`);
     if (!row) return;
     // Se o menu de contexto estava aberto pra esta mensagem quando a exclusão
@@ -2579,6 +2621,7 @@
   // esse Escape não fechar o painel JUNTO, no mesmo toque.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (ephemeralView) { ephemeralView.finish(); return; }
     if (activeMenuMsgId !== null) return;
     if (cameraMenuCtl.isOpen() || plusMenuCtl.isOpen()) return;
     if (isEmojiSheetOpen()) {
@@ -3080,6 +3123,7 @@
       }
     });
     es.addEventListener('cleared', () => {
+      closeEphemeralViewer();
       resetMessagesView();
       resetMediaPanel();
       resetFavPanel();
