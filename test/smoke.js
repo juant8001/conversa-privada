@@ -403,6 +403,8 @@ async function main() {
     PRESENCE_STALE_MS: '1500',
     EXPORT_PART_MB: '0.00005', // ~50 bytes: cada mídia vira uma parte
     CHANGELOG_JSON: changelogFile,
+    // a apuração do Game Awards tem teste próprio (test/game-awards.js); aqui nunca vai à internet
+    GAME_AWARDS_URL: 'http://127.0.0.1:9/', GAME_AWARDS_START_AT: String(Date.now() + 6 * 3600 * 1000),
   };
   const server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let serverErr = '';

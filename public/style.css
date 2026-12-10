@@ -2958,6 +2958,21 @@ body::before {
 .system-card-title { font-weight: 650; margin: 6px 0; font-size: 14.5px; }
 .system-card-items { margin: 0; padding-left: 18px; }
 .system-card-items li { margin: 4px 0; }
+.system-card-btn {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(169, 143, 210, 0.45);
+  border-radius: 12px;
+  background: rgba(169, 143, 210, 0.16);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.system-card-btn:hover, .system-card-btn:active { background: rgba(169, 143, 210, 0.28); }
 .system-card-foot { font-size: 11px; color: var(--muted); margin-top: 6px; text-align: right; }
 
 /* ---- visualização única em tela cheia (v59) ---- */

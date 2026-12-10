@@ -492,3 +492,20 @@ flag.
   `heartEnabled`; o editor só abre pelo cofre (dono).
 - Classes das folhas novas são `pc-sheet*` (já existe `.sheet-card` /
   `.sheet-title` na folha de emojis).
+
+## Enquete do The Game Awards (v58) e apuração automática (v60)
+
+- `lib/game-awards.js`: categorias, prazo de voto e horários. `data.gameAwards`
+  = `{votes, results, announcedAt}`.
+- `lib/game-awards-results.js`: a partir de `RESULTS_START_AT` lê a página do
+  evento na Wikipédia a cada 90s (vencedor = linha com `{{double-dagger}}`).
+  Um vencedor só vale depois de 4 min igual (vandalismo), e o show só "acabou"
+  quando o Jogo do Ano está confirmado e já passou de
+  `RESULTS_EARLIEST_FINAL`. Fecha com todas as categorias, ou 1h depois do Jogo
+  do Ano com as que houver. Empate/nome que não bate nunca é chutado.
+- O resultado (informação pública) fica em `DATA_DIR/game-awards-results.json`
+  sem cifra; `settleGameAwards` (em `loadWithSessionKey`) o aplica na conversa
+  uma vez só e cria o cartão `type: 'system', kind: 'game-awards'`. Com alguém
+  logado sai na hora (`auth.latestSessionKey`); senão, no próximo acesso.
+  O que o dono marcou na mão vale mais que o automático.
+- Teste: `node test/game-awards.js` (Wikipédia de mentira; envs `GAME_AWARDS_*`).

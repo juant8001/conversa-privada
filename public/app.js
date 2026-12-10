@@ -6692,7 +6692,8 @@
     const head = document.createElement('div');
     head.className = 'system-card-head';
     const badge = document.createElement('span');
-    badge.textContent = '✨ Atualização do sistema';
+    const isAwards = m.kind === 'game-awards';
+    badge.textContent = isAwards ? '🏆 Apuração' : '✨ Atualização do sistema';
     const ver = document.createElement('span');
     ver.className = 'system-card-version';
     ver.textContent = m.version || '';
@@ -6713,6 +6714,14 @@
         ul.appendChild(li);
       }
       card.appendChild(ul);
+    }
+    if (isAwards) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'system-card-btn';
+      btn.textContent = 'Ver todos os vencedores';
+      btn.addEventListener('click', () => openGaPanel());
+      card.appendChild(btn);
     }
     const foot = document.createElement('div');
     foot.className = 'system-card-foot';

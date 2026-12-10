@@ -25,6 +25,7 @@ const vault = require('./lib/vault');
 const audioCompat = require('./lib/audio-compat');
 const { imageSize } = require('./lib/image-size');
 const gameAwardsData = require('./lib/game-awards');
+const gameAwardsResults = require('./lib/game-awards-results');
 
 const PORT = parseInt(process.env.PORT || '4177', 10);
 // Default fica em 127.0.0.1 (só a própria máquina). Setar HOST=0.0.0.0 expõe
@@ -782,6 +783,7 @@ function loadWithSessionKey(req) {
   const data = loadStoreOnly(req);
   reconcileEphemeral(req.session.key, data);
   announceChangelog(req.session.key, data);
+  settleGameAwards(req.session.key, data);
   return data;
 }
 
@@ -2356,13 +2358,115 @@ function gameAwardsState(data) {
   return data.gameAwards;
 }
 
+// ----- apuração automática (v60) -----
+// O watcher lê os vencedores em público e guarda num arquivo quando o show
+// acaba; aqui eles entram na conversa, uma vez só, e sai o cartão com quem
+// ganhou a aposta. O que o dono marcou na mão vale mais que o automático.
+const gaEnv = (name, fallback) => (process.env[name] ? parseInt(process.env[name], 10) : fallback);
+const gameAwardsWatcher = gameAwardsResults.createWatcher({
+  categories: gameAwardsData.CATEGORIES,
+  file: path.join(DATA_DIR, 'game-awards-results.json'),
+  url: process.env.GAME_AWARDS_URL || gameAwardsData.RESULTS_URL,
+  startAt: gaEnv('GAME_AWARDS_START_AT', gameAwardsData.RESULTS_START_AT),
+  earliestFinal: gaEnv('GAME_AWARDS_EARLIEST_FINAL', gameAwardsData.RESULTS_EARLIEST_FINAL),
+  stopAt: gameAwardsData.RESULTS_STOP_AT,
+  pollMs: gaEnv('GAME_AWARDS_POLL_MS', undefined),
+  confirmMs: gaEnv('GAME_AWARDS_CONFIRM_MS', undefined),
+  partialMs: gaEnv('GAME_AWARDS_PARTIAL_MS', undefined),
+  onFinal: () => {
+    // Alguém com a conversa aberta: o cartão aparece na hora. Ninguém logado
+    // desde que o servidor subiu: sai no próximo acesso (loadWithSessionKey).
+    const key = auth.latestSessionKey();
+    if (!key) return;
+    try {
+      loadWithSessionKey({ session: { key } });
+    } catch (e) {
+      console.error('Game Awards: falha ao gravar o resultado na conversa', e);
+    }
+  },
+});
+
+function gameAwardsScore(g) {
+  const scoreMap = new Map(); // nome (minúsculo) -> { name, score }
+  for (const v of g.votes) {
+    const winner = g.results[v.categoryId];
+    const key = String(v.name || '').trim().toLowerCase();
+    if (!key || typeof winner !== 'number') continue;
+    if (!scoreMap.has(key)) scoreMap.set(key, { name: v.name, score: 0 });
+    if (v.nomineeIndex === winner) scoreMap.get(key).score += 1;
+  }
+  return [...scoreMap.values()].sort((a, b) => b.score - a.score);
+}
+
+function gameAwardsCard(g) {
+  const cats = gameAwardsData.CATEGORIES;
+  const decided = cats.filter((c) => typeof g.results[c.id] === 'number');
+  const missing = cats.filter((c) => typeof g.results[c.id] !== 'number');
+  const score = gameAwardsScore(g);
+  const join = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}` : names[0]);
+  const hits = (n) => (n === 1 ? '1 acerto' : `${n} acertos`);
+  const gotIt = (cat) => g.votes
+    .filter((v) => v.categoryId === cat.id && v.nomineeIndex === g.results[cat.id]).map((v) => v.name);
+
+  let title = 'Os vencedores saíram, mas ninguém palpitou';
+  if (score.length === 1) title = `Só ${score[0].name} palpitou: ${hits(score[0].score)}`;
+  else if (score.length > 1) {
+    const top = score.filter((s) => s.score === score[0].score);
+    title = top.length > 1
+      ? `Deu empate entre ${join(top.map((s) => s.name))}!`
+      : `${top[0].name} ganhou a aposta!`;
+  }
+  const items = [];
+  if (score.length > 1) items.push(`Placar: ${score.map((s) => `${s.name} ${s.score}`).join(' x ')} (${decided.length} categorias).`);
+  const goty = cats.find((c) => c.id === 'goty');
+  if (typeof g.results.goty === 'number') {
+    const who = gotIt(goty);
+    const tail = who.length ? `${join(who)} ${who.length > 1 ? 'acertaram' : 'acertou'}` : 'ninguém acertou';
+    items.push(`Jogo do Ano: ${goty.nominees[g.results.goty]} (${tail}).`);
+  }
+  if (score.length > 1) {
+    const hitLists = decided.map(gotIt);
+    const all = hitLists.filter((w) => w.length === score.length).length;
+    const none = hitLists.filter((w) => !w.length).length;
+    items.push(`${score.length === 2 ? 'Os dois acertaram' : 'Todos acertaram'} em ${all}, ninguém acertou em ${none}.`);
+  }
+  if (missing.length) items.push(`Sem resultado confirmado, fora da conta: ${missing.map((c) => c.name).join(', ')}.`);
+  return {
+    id: randomId(8),
+    type: 'system',
+    kind: 'game-awards',
+    sender: 'Sistema',
+    version: gameAwardsData.EVENT_NAME,
+    title,
+    items,
+    ts: Date.now(),
+  };
+}
+
+// Roda em toda leitura autenticada. Só age uma vez (announcedAt), quando o
+// automático fechou ou quando o dono marcou todas as categorias na mão.
+function settleGameAwards(key, data) {
+  if (data.gameAwards && data.gameAwards.announcedAt) return;
+  const auto = gameAwardsWatcher.readFinal();
+  const manual = data.gameAwards && data.gameAwards.results;
+  const allManual = manual && gameAwardsData.CATEGORIES.every((c) => typeof manual[c.id] === 'number');
+  if (!auto && !allManual) return;
+  const g = gameAwardsState(data);
+  if (auto) g.results = { ...auto.results, ...g.results };
+  g.announcedAt = Date.now();
+  const msg = gameAwardsCard(g);
+  data.messages.push(msg);
+  store.persist(key, data);
+  bus.emit('message', msg);
+  bus.emit('game-awards-changed', { result: true });
+}
+
 function gameAwardsPublic(data, forName) {
   const g = gameAwardsState(data);
   const now = Date.now();
   const myVotes = {};
   const voted = {};
   const revealed = {};
-  const scoreMap = new Map(); // nome (minúsculo) -> { name, score }
   let decided = 0;
   for (const cat of gameAwardsData.CATEGORIES) {
     const catVotes = g.votes.filter((v) => v.categoryId === cat.id);
@@ -2375,12 +2479,6 @@ function gameAwardsPublic(data, forName) {
       const entry = {};
       for (const v of catVotes) entry[v.name] = v.nomineeIndex;
       revealed[cat.id] = entry;
-      for (const v of catVotes) {
-        const key = String(v.name || '').trim().toLowerCase();
-        if (!key) continue;
-        if (!scoreMap.has(key)) scoreMap.set(key, { name: v.name, score: 0 });
-        if (v.nomineeIndex === winner) scoreMap.get(key).score += 1;
-      }
     }
   }
   return {
@@ -2393,7 +2491,7 @@ function gameAwardsPublic(data, forName) {
     voted,
     results: g.results,
     revealed,
-    score: [...scoreMap.values()],
+    score: gameAwardsScore(g),
     decided,
     total: gameAwardsData.CATEGORIES.length,
     canSetResults: vault.isOwner(forName),
@@ -2457,6 +2555,7 @@ roomRouter.post('/api/game-awards/result', requireAuth, express.json(), (req, re
     else g.results[cat.id] = nomineeIndex;
     store.persist(req.session.key, data);
     bus.emit('game-awards-changed', { categoryId: cat.id, result: true });
+    settleGameAwards(req.session.key, data); // marcou a última na mão: sai o cartão
     res.json({ ok: true, state: gameAwardsPublic(data, cleanSender(body.name)) });
   } catch (e) {
     console.error(e);
@@ -3125,7 +3224,7 @@ function exportTextLines(data) {
     const when = new Date(m.ts).toLocaleString('pt-BR');
     if (m.type === 'system') {
       const items = (m.items || []).map((t) => `    - ${t}`).join('\n');
-      return `[${when}] Atualização do sistema (${m.version}): ${m.title}${items ? `\n${items}` : ''}`;
+      return `[${when}] ${m.kind === 'game-awards' ? 'Apuração' : 'Atualização do sistema'} (${m.version}): ${m.title}${items ? `\n${items}` : ''}`;
     }
     const reactions = (m.reactions && m.reactions.length)
       ? ` [reações: ${m.reactions.map((r) => `${r.emoji} ${r.sender}`).join(', ')}]`
@@ -3272,6 +3371,7 @@ function lanAddress() {
 
 app.listen(PORT, HOST, () => {
   console.log(`Chat privado rodando em http://${HOST}:${PORT}${ROOM_PATH}`);
+  gameAwardsWatcher.start();
   if (HOST === '0.0.0.0') {
     const lan = lanAddress();
     if (lan) console.log(`Na rede local: http://${lan}:${PORT}${ROOM_PATH}`);
