@@ -3668,3 +3668,21 @@ body::before {
 }
 .cam-msg.hidden { display: none; }
 .cam-msg p { margin: 0; max-width: 340px; font-size: 15px; line-height: 1.45; color: rgba(255,255,255,0.88); }
+
+/* v62: resumo "quem votou em quê" no painel do The Game Awards */
+.ga-board { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.ga-rank { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.ga-rank-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.ga-rank-row.is-top { border-color: #e2b84a; background: rgba(226,184,74,0.12); }
+.ga-rank-name { font-weight: 650; color: var(--ink); font-size: 14.5px; }
+.ga-rank-pts { font-weight: 700; color: var(--ink); font-size: 14.5px; white-space: nowrap; }
+.ga-board-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin: 6px 0 2px; }
+.ga-board-row { padding: 9px 0; border-bottom: 1px solid var(--border); }
+.ga-board-row:last-child { border-bottom: 0; }
+.ga-board-cat { font-size: 12.5px; color: var(--muted); }
+.ga-board-winner { font-size: 14px; font-weight: 650; color: var(--ink); margin: 2px 0 6px; }
+.ga-board-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.ga-pick { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink); }
+.ga-pick.is-hit { border-color: #63c07a; background: rgba(99,192,122,0.14); }
+.ga-pick.is-miss { opacity: 0.8; }
+.ga-pick.is-none { color: var(--muted); }

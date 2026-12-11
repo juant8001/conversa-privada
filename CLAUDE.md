@@ -535,3 +535,21 @@ flag.
   "Usar câmera do sistema" e falta de getUserMedia caem no `#camera-input`.
 - Teste: `~/Developer/pc54-tools/ui-test-v61.js [chromium|webkit]` (câmera
   falsa só no Chromium).
+
+## v62 (quem votou em quê no TGA, changelog de volta)
+
+- **REGRA: toda versão nova ganha entrada NO TOPO de `lib/changelog.json`**
+  (texto pra quem usa o chat, em pt-BR). As v57 a v61 ficaram sem cartão
+  porque a lista morava em `lib/changelog.js` e mexer nela reiniciava o
+  servidor (e deslogava os dois). Agora `loadChangelog` relê o JSON quando
+  o arquivo muda, e o `scripts/auto-deploy.sh` da instância (fora do repo)
+  não reinicia quando só `lib/changelog.json` mudou. Então até versão só de
+  front-end ganha cartão, sem restart. Não pule mais essa etapa.
+- **Quem votou em quê**: `gameAwardsBreakdownCard` (server.js) solta, logo
+  depois do cartão da apuração, um segundo cartão `kind: 'game-awards'`
+  com `breakdown: true`: placar em pontos (1 por acerto, com medalha) e uma
+  linha por categoria com o vencedor e o palpite de cada um (✅/❌).
+  `g.breakdownAt` garante uma vez só; se a apuração já tinha saído antes
+  (caso de 2026-12-11), sai na próxima leitura. No painel, `renderGaBoard`
+  (app.js) mostra o mesmo resumo no topo (`#ga-board`).
+

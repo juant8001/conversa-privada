@@ -8447,6 +8447,87 @@
     return wrap;
   }
 
+  // v62: resumo "quem votou em quê" no topo do painel - pontos de cada um
+  // (1 por acerto) e o palpite dos dois em cada categoria já decidida.
+  function renderGaBoard() {
+    const summary = document.getElementById('ga-summary');
+    if (!summary) return;
+    let board = document.getElementById('ga-board');
+    const decidedCats = (gaState.categories || []).filter((c) => typeof (gaState.results || {})[c.id] === 'number');
+    const score = gaState.score || [];
+    if (!decidedCats.length || !score.length) {
+      if (board) board.remove();
+      return;
+    }
+    if (!board) {
+      board = document.createElement('div');
+      board.id = 'ga-board';
+      board.className = 'ga-board';
+      summary.appendChild(board);
+    }
+    const pts = (n) => (n === 1 ? '1 ponto' : `${n} pontos`);
+    const short = (t) => String(t).split(' — ')[0];
+    const medals = ['🥇', '🥈', '🥉'];
+    const frag = document.createDocumentFragment();
+
+    const rank = document.createElement('div');
+    rank.className = 'ga-rank';
+    let place = 0;
+    score.forEach((s, i) => {
+      if (i > 0 && s.score < score[i - 1].score) place = i;
+      const row = document.createElement('div');
+      row.className = 'ga-rank-row' + (place === 0 ? ' is-top' : '');
+      const who = document.createElement('span');
+      who.className = 'ga-rank-name';
+      who.textContent = `${medals[place] || `${place + 1}º`} ${s.name}${sameName(s.name, myName()) ? ' (você)' : ''}`;
+      const val = document.createElement('span');
+      val.className = 'ga-rank-pts';
+      val.textContent = pts(s.score);
+      row.append(who, val);
+      rank.appendChild(row);
+    });
+    frag.appendChild(rank);
+
+    const h = document.createElement('div');
+    h.className = 'ga-board-title';
+    h.textContent = 'Quem votou em quê';
+    frag.appendChild(h);
+
+    for (const cat of decidedCats) {
+      const win = gaState.results[cat.id];
+      const picks = (gaState.revealed && gaState.revealed[cat.id]) || {};
+      const row = document.createElement('div');
+      row.className = 'ga-board-row';
+      const name = document.createElement('div');
+      name.className = 'ga-board-cat';
+      name.textContent = cat.name;
+      const winner = document.createElement('div');
+      winner.className = 'ga-board-winner';
+      winner.textContent = `🏆 ${short(cat.nominees[win])}`;
+      const chips = document.createElement('div');
+      chips.className = 'ga-board-picks';
+      for (const s of score) {
+        const person = Object.keys(picks).find((n) => sameName(n, s.name));
+        const chip = document.createElement('span');
+        const idx = person === undefined ? undefined : picks[person];
+        if (idx === undefined) {
+          chip.className = 'ga-pick is-none';
+          chip.textContent = `${s.name}: não votou`;
+        } else if (idx === win) {
+          chip.className = 'ga-pick is-hit';
+          chip.textContent = `✅ ${s.name}`;
+        } else {
+          chip.className = 'ga-pick is-miss';
+          chip.textContent = `❌ ${s.name}: ${short(cat.nominees[idx])}`;
+        }
+        chips.appendChild(chip);
+      }
+      row.append(name, winner, chips);
+      frag.appendChild(row);
+    }
+    board.replaceChildren(frag);
+  }
+
   function renderGaPanel() {
     if (!gaState || !gaList) return;
     if (gaState.decided > 0) {
@@ -8456,6 +8537,7 @@
       gaScoreEl.textContent = `${gaState.total} categorias no total`;
     }
     gaDeadlineEl.textContent = gaDeadlineText();
+    renderGaBoard();
     const frag = document.createDocumentFragment();
     for (const cat of gaState.categories) frag.appendChild(buildGaCategory(cat));
     gaList.replaceChildren(frag);

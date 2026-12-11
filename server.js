@@ -2443,10 +2443,66 @@ function gameAwardsCard(g) {
   };
 }
 
+// v62: cartão "Quem votou em quê" - o palpite de cada um em cada categoria
+// decidida, com ✅/❌, e o placar em pontos (1 ponto por acerto).
+function gameAwardsBreakdownCard(g) {
+  const cats = gameAwardsData.CATEGORIES;
+  const decided = cats.filter((c) => typeof g.results[c.id] === 'number');
+  const score = gameAwardsScore(g);
+  const pts = (n) => (n === 1 ? '1 ponto' : `${n} pontos`);
+  const medals = ['🥇', '🥈', '🥉'];
+  const items = [];
+  if (score.length) {
+    let place = 0;
+    items.push(score.map((s, i) => {
+      if (i > 0 && s.score < score[i - 1].score) place = i;
+      return `${medals[place] || `${place + 1}º`} ${s.name}: ${pts(s.score)}`;
+    }).join('  ·  '));
+  }
+  const short = (txt) => String(txt).split(' — ')[0];
+  for (const cat of decided) {
+    const win = g.results[cat.id];
+    const picks = score.map((s) => {
+      const v = g.votes.find((x) => x.categoryId === cat.id && sameSender(x.name, s.name));
+      if (!v) return `${s.name} não votou`;
+      return v.nomineeIndex === win ? `${s.name} ✅` : `${s.name} ❌ (${short(cat.nominees[v.nomineeIndex])})`;
+    });
+    items.push(`${cat.name}: ${short(cat.nominees[win])}${picks.length ? ` — ${picks.join(' · ')}` : ''}`);
+  }
+  const top = score.filter((s) => s.score === (score[0] && score[0].score));
+  let title = 'Quem votou em quê';
+  if (score.length > 1 && top.length === 1) title = `Quem votou em quê — ${top[0].name} fez mais pontos`;
+  else if (score.length > 1) title = 'Quem votou em quê — deu empate nos pontos';
+  return {
+    id: randomId(8),
+    type: 'system',
+    kind: 'game-awards',
+    breakdown: true,
+    sender: 'Sistema',
+    version: gameAwardsData.EVENT_NAME,
+    title,
+    items,
+    ts: Date.now(),
+  };
+}
+
 // Roda em toda leitura autenticada. Só age uma vez (announcedAt), quando o
 // automático fechou ou quando o dono marcou todas as categorias na mão.
 function settleGameAwards(key, data) {
-  if (data.gameAwards && data.gameAwards.announcedAt) return;
+  if (data.gameAwards && data.gameAwards.announcedAt) {
+    // v62: a apuração já tinha saído antes do detalhamento existir - solta
+    // o "quem votou em quê" uma vez só.
+    const g = data.gameAwards;
+    if (!g.breakdownAt) {
+      g.breakdownAt = Date.now();
+      const extra = gameAwardsBreakdownCard(gameAwardsState(data));
+      data.messages.push(extra);
+      store.persist(key, data);
+      bus.emit('message', extra);
+      bus.emit('game-awards-changed', { result: true });
+    }
+    return;
+  }
   const auto = gameAwardsWatcher.readFinal();
   const manual = data.gameAwards && data.gameAwards.results;
   const allManual = manual && gameAwardsData.CATEGORIES.every((c) => typeof manual[c.id] === 'number');
@@ -2454,10 +2510,14 @@ function settleGameAwards(key, data) {
   const g = gameAwardsState(data);
   if (auto) g.results = { ...auto.results, ...g.results };
   g.announcedAt = Date.now();
+  g.breakdownAt = g.announcedAt;
   const msg = gameAwardsCard(g);
-  data.messages.push(msg);
+  const extra = gameAwardsBreakdownCard(g);
+  extra.ts = msg.ts + 1;
+  data.messages.push(msg, extra);
   store.persist(key, data);
   bus.emit('message', msg);
+  bus.emit('message', extra);
   bus.emit('game-awards-changed', { result: true });
 }
 

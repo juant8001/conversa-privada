@@ -1,0 +1,78 @@
+[
+  {
+    "version": "v62",
+    "date": "2026-12-11",
+    "title": "Quem votou em quê no The Game Awards e as novidades de volta no chat",
+    "items": [
+      "Depois da apuração do The Game Awards sai um cartão \"Quem votou em quê\": o placar em pontos (1 ponto por acerto) e, em cada categoria, o vencedor e o palpite de cada um, com ✅ ou ❌.",
+      "O painel do The Game Awards ganhou o mesmo resumo no topo: quem fez mais pontos e o palpite de cada um em cada categoria.",
+      "Os cartões de novidades voltaram: as versões dos últimos dias (v57 a v61) aparecem aqui, e daqui pra frente toda atualização entra no chat sem precisar entrar de novo com o código."
+    ]
+  },
+  {
+    "version": "v61",
+    "date": "2026-12-10",
+    "title": "Zoom de foto, menu da câmera e câmera própria",
+    "items": [
+      "O zoom nas fotos não \"parte\" mais a imagem: pinça, dois toques pra ampliar e arrastar com a foto ampliada.",
+      "O menu de mídia ficou mais claro: \"Câmera\" (tirar foto ou gravar vídeo), \"Galeria\" e um interruptor de visualização única.",
+      "O chat ganhou câmera própria: sempre abre com flash desligado e foto sem espelhar, e os dois viram botões pra ligar quando quiser."
+    ]
+  },
+  {
+    "version": "v60",
+    "date": "2026-12-10",
+    "title": "Apuração automática do The Game Awards",
+    "items": [
+      "Quando o show acaba, o chat confere os vencedores sozinho e solta um cartão com quem ganhou a aposta, o placar e o Jogo do Ano."
+    ]
+  },
+  {
+    "version": "v59",
+    "date": "2026-12-10",
+    "title": "Visualização única em tela cheia",
+    "items": [
+      "Foto e vídeo de visualização única agora abrem em tela cheia, não mais dentro do balão.",
+      "Fechar a foto antes do tempo também encerra a visualização de vez."
+    ]
+  },
+  {
+    "version": "v58",
+    "date": "2026-12-08",
+    "title": "Enquete do The Game Awards",
+    "items": [
+      "Um banner no topo abre a enquete do The Game Awards: cada um palpita quem ganha em cada categoria, sem ver o palpite do outro até sair o resultado."
+    ]
+  },
+  {
+    "version": "v57",
+    "date": "2026-12-08",
+    "title": "Cabeçalho que cabe no iPhone",
+    "items": [
+      "O texto de online/visto por último no cabeçalho ficou mais curto e cabe inteiro na tela do iPhone."
+    ]
+  },
+  {
+    "version": "v56",
+    "date": "2026-11-24",
+    "title": "Responder vídeos e lista de quem está aqui arrumada",
+    "items": [
+      "Agora dá pra responder vídeos e áudios: toque na setinha que aparece no vídeo (ou no canto do áudio) e escolha \"Responder\". Reagir e favoritar também ficam ali.",
+      "A lista de quem está aqui não junta mais nomes digitados pela metade ou errados: só aparece quem já mandou mensagem ou está com a conversa aberta agora.",
+      "Na lista de quem está aqui, quem não está mais por perto ganhou um \"x\" pra sair da lista."
+    ]
+  },
+  {
+    "version": "v54",
+    "date": "2026-11-24",
+    "title": "Editar mensagens, online de verdade e backup que funciona",
+    "items": [
+      "Agora dá pra editar uma mensagem já enviada: toque e segure (ou clique com o botão direito) e escolha \"Editar\". Ela ganha a marca \"editada\", e tocar na marca mostra todas as versões, com o que mudou destacado.",
+      "O \"online\" ficou preciso: só aparece online quem está com a conversa aberta na tela. Com o app em segundo plano ou a tela bloqueada, vira \"visto por último\". Quem está parado com a conversa aberta aparece como \"ausente\".",
+      "Toque no nome da conversa (lá em cima) pra ver quem está aqui, em quais aparelhos e desde quando.",
+      "Vídeo de visualização única não some mais no meio: ele fica disponível até terminar e some assim que acaba ou é fechado.",
+      "Backup refeito: começa a baixar na hora, não trava mais a conversa e pode ser baixado em partes (bom pro celular), ou só as mensagens.",
+      "A partir de agora, cada atualização do sistema aparece aqui no chat com as novidades."
+    ]
+  }
+]

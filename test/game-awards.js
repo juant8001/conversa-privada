@@ -75,7 +75,9 @@ const allAt = (f) => Object.fromEntries(CATEGORIES.map((c, i) => [c.id, f(c, i)]
       return { status: res.status, json };
     };
     s.login = () => s.call('POST', '/api/login', { code: 'codigo' });
-    s.card = async () => ((await s.call('GET', '/api/messages?limit=200')).json.messages || []).filter((x) => x.kind === 'game-awards');
+    s.all = async () => ((await s.call('GET', '/api/messages?limit=200')).json.messages || []).filter((x) => x.kind === 'game-awards');
+    s.card = async () => (await s.all()).filter((x) => !x.breakdown);
+    s.breakdown = async () => (await s.all()).filter((x) => x.breakdown);
     s.stream = async () => { // SSE de quem está com a conversa aberta
       s.events = []; const ac = new AbortController(); s.stop = () => ac.abort();
       const res = await fetch(`${base}/api/stream?name=Teo`, { headers: { Cookie: s.cookie }, signal: ac.signal });
@@ -117,6 +119,15 @@ const allAt = (f) => Object.fromEntries(CATEGORIES.map((c, i) => [c.id, f(c, i)]
   check('com o Jogo do Ano', cards[0] && cards[0].items[1] === `Jogo do Ano: ${CATEGORIES[0].nominees[truth.goty]} (Juan acertou).`, cards[0] && cards[0].items);
   check('e quantas os dois acertaram', cards[0] && /^Os dois acertaram em 2, ninguém acertou em 5\.$/.test(cards[0].items[2]), cards[0] && cards[0].items);
   check('chegou na hora pra quem estava com a conversa aberta', s.events.join('').includes('ganhou a aposta'));
+  {
+    const bd = await s.breakdown();
+    const all = await s.all();
+    check('v62: sai também o "quem votou em quê", uma vez só', bd.length === 1, bd.length);
+    check('v62: logo depois do cartão da apuração', all.length === 2 && all[1].breakdown === true, all.map((x) => x.title));
+    check('v62: título diz quem fez mais pontos', bd[0] && bd[0].title === 'Quem votou em quê — Teo fez mais pontos', bd[0] && bd[0].title);
+    check('v62: placar em pontos com medalha', bd[0] && bd[0].items[0] === '🥇 Teo: 17 pontos  ·  🥈 Juan: 10 pontos', bd[0] && bd[0].items[0]);
+    check('v62: uma linha por categoria com o palpite de cada um', bd[0] && bd[0].items.length === 31 && bd[0].items[1].startsWith(`Jogo do Ano: ${CATEGORIES[0].nominees[truth.goty]} — `) && /Juan ✅/.test(bd[0].items[1]) && /Teo (❌ \(|não votou)/.test(bd[0].items[1]), bd[0] && bd[0].items.slice(0, 3));
+  }
   st = (await s.call('GET', '/api/game-awards?name=Juan')).json;
   check('painel com as 30 decididas e os dois palpites', st.decided === 30 && st.revealed.goty && Object.keys(st.revealed.goty).length === 2);
   await s.kill();
