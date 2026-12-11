@@ -509,3 +509,29 @@ flag.
   logado sai na hora (`auth.latestSessionKey`); senão, no próximo acesso.
   O que o dono marcou na mão vale mais que o automático.
 - Teste: `node test/game-awards.js` (Wikipédia de mentira; envs `GAME_AWARDS_*`).
+
+## v61: zoom de foto, menu da câmera e câmera própria
+
+- **Zoom**: o iPhone ignora `maximum-scale=1`; a pinça dava zoom na página e
+  o Safari desenhava o lightbox (fixed) em pedaços. Agora `gesturestart` é
+  barrado no documento e a foto tem zoom próprio: `makeZoomer(stage, getImg,
+  {onTap})` (pinça, dois toques 2,5x/volta, arrastar, rodinha). Transform 2D
+  e `will-change` só durante o gesto (`.is-gesturing`), pra ficar nítido
+  parado. Usado no lightbox (`#lightbox-stage`/`#lightbox-img`, classe
+  `.is-photo`; vídeo segue em `#lightbox-content`) e na foto de visualização
+  única (`ephemeralZoom`). Feche o lightbox sempre por `closeLightbox()`.
+  Pinça começando numa foto do chat (`img[data-zoom]`) abre o visualizador.
+- **Menu da câmera**: `#camera-menu-camera` (câmera própria),
+  `#camera-menu-gallery` e o interruptor `#camera-menu-once`
+  (`menuitemcheckbox`). `setOnce()`/`onceArmed`: zera ao abrir o menu, depois
+  de cada envio e ao fechar a câmera.
+- **Câmera própria** (`#cam`, z-index 95): getUserMedia. Abre SEMPRE com flash
+  desligado e foto sem espelhar (`CAM.flash`/`CAM.mirror` não são salvos; só
+  a câmera frontal/traseira fica em `localStorage`). Flash: lanterna
+  (`torch`) na traseira quando o navegador expõe, tela branca na frontal; sem
+  nenhum dos dois o botão some. Espelhar só aparece na frontal, modo Foto; a
+  prévia é igual à foto final. Foto = canvas → JPEG 0,92; vídeo =
+  MediaRecorder (mp4 primeiro). Prévia com Refazer/Enviar → `uploadFiles`.
+  "Usar câmera do sistema" e falta de getUserMedia caem no `#camera-input`.
+- Teste: `~/Developer/pc54-tools/ui-test-v61.js [chromium|webkit]` (câmera
+  falsa só no Chromium).

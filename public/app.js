@@ -60,10 +60,9 @@
   const recordTimerEl = document.getElementById('record-timer');
   const cameraMenu = document.getElementById('camera-menu');
   const cameraMenuBackdrop = document.getElementById('camera-menu-backdrop');
-  const cameraMenuNormalBtn = document.getElementById('camera-menu-normal');
-  const cameraMenuEphemeralBtn = document.getElementById('camera-menu-ephemeral');
-  const cameraMenuAttachBtn = document.getElementById('camera-menu-attach');
-  const cameraMenuAttachEphemeralBtn = document.getElementById('camera-menu-attach-ephemeral');
+  const cameraMenuCameraBtn = document.getElementById('camera-menu-camera');
+  const cameraMenuGalleryBtn = document.getElementById('camera-menu-gallery');
+  const cameraMenuOnceBtn = document.getElementById('camera-menu-once');
   const exportBtn = document.getElementById('export-btn');
   const clearBtn = document.getElementById('clear-btn');
   const logoutBtn = document.getElementById('logout-btn');
@@ -1859,6 +1858,7 @@
         reserveMediaBox(img, m.width, m.height);
         img.addEventListener('load', () => fixMediaRatio(img, img.naturalWidth, img.naturalHeight), { once: true });
       }
+      img.dataset.zoom = '1';
       img.addEventListener('click', () => openLightbox('image', img.src));
       wrap.appendChild(img);
       if (isGifMessage(m)) {
@@ -2095,6 +2095,7 @@
     ephemeralViewer.classList.add('is-loading');
     ephemeralViewer.classList.remove('hidden');
     ephemeralViewerStage.replaceChildren(el);
+    ephemeralZoom.reset();
     el.src = api(`/api/media/${m.mediaId}`);
     ephemeralViewerClose.focus({ preventScroll: true });
     if (isVideo) el.play().catch(() => {});
@@ -2117,6 +2118,9 @@
   }
 
   ephemeralViewerClose.addEventListener('click', () => { if (ephemeralView) ephemeralView.finish(); });
+
+  // Foto de visualização única também amplia (v61), no mesmo zoom do lightbox.
+  const ephemeralZoom = makeZoomer(ephemeralViewerStage, () => ephemeralViewerStage.querySelector('img.ephemeral-viewer-media'), {});
 
   function renderMessage(m, opts) {
     if (renderedIds.has(m.id)) return;
@@ -2335,19 +2339,240 @@
     }
   }
 
+  // ---- zoom de foto (v61) ----
+  //
+  // O iPhone ignora o maximum-scale=1 do viewport, então a pinça numa foto
+  // dava zoom na PÁGINA inteira - e com o lightbox/visualizador sendo
+  // position:fixed, o Safari desenhava a foto em pedaços ("se partia").
+  // Agora o zoom da página fica desligado (gesturestart, lá embaixo) e a
+  // foto tem zoom próprio: pinça, dois toques (2,5x no ponto tocado / volta),
+  // arrastar quando ampliada e rodinha/trackpad no Mac. Transform 2D (sem
+  // translate3d) e will-change só durante o gesto: parado, o Safari redesenha
+  // a foto na escala final, nítida.
+  function makeZoomer(stage, getImg, opts) {
+    const MAX = 6;
+    const st = { s: 1, x: 0, y: 0 };
+    const pts = new Map();
+    let pinch = null;
+    let pan = null;
+    let lastTap = 0;
+    let tapTimer = null;
+
+    const img = () => getImg();
+    const rel = (e) => {
+      const r = stage.getBoundingClientRect();
+      return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 };
+    };
+    // Tamanho da foto desenhada (object-fit: contain) na escala 1.
+    function box() {
+      const r = stage.getBoundingClientRect();
+      const el = img();
+      const nw = (el && el.naturalWidth) || r.width || 1;
+      const nh = (el && el.naturalHeight) || r.height || 1;
+      const k = Math.min(r.width / nw, r.height / nh) || 1;
+      return { W: r.width, H: r.height, cw: nw * k, ch: nh * k };
+    }
+    function clamp() {
+      const { W, H, cw, ch } = box();
+      const mx = Math.max(0, (cw * st.s - W) / 2);
+      const my = Math.max(0, (ch * st.s - H) / 2);
+      st.x = Math.min(mx, Math.max(-mx, st.x));
+      st.y = Math.min(my, Math.max(-my, st.y));
+    }
+    function apply() {
+      const el = img();
+      if (!el) return;
+      const idle = st.s <= 1.001 && Math.abs(st.x) < 0.5 && Math.abs(st.y) < 0.5;
+      el.style.transform = idle ? '' : `translate(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px) scale(${st.s.toFixed(4)})`;
+      stage.classList.toggle('is-zoomed', !idle);
+    }
+    // Zoom mantendo parado o ponto (px, py), relativo ao centro do palco.
+    function zoomAt(ns, px, py) {
+      ns = Math.min(MAX, Math.max(0.85, ns));
+      const k = ns / st.s;
+      st.x = px - (px - st.x) * k;
+      st.y = py - (py - st.y) * k;
+      st.s = ns;
+    }
+    function animateTo(s, x, y) {
+      const el = img();
+      if (el) el.classList.add('zoom-anim');
+      st.s = s; st.x = x; st.y = y;
+      clamp();
+      apply();
+      setTimeout(() => { const e2 = img(); if (e2) e2.classList.remove('zoom-anim'); }, 230);
+    }
+    function settle() {
+      if (st.s < 1.02) animateTo(1, 0, 0);
+      else { clamp(); apply(); }
+    }
+    function insideContent(p) {
+      const { cw, ch } = box();
+      return Math.abs(p.x - st.x) <= (cw * st.s) / 2 && Math.abs(p.y - st.y) <= (ch * st.s) / 2;
+    }
+    const two = () => { const v = [...pts.values()]; return [v[0], v[1]]; };
+
+    stage.addEventListener('pointerdown', (e) => {
+      if (!img()) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest && e.target.closest('button')) return;
+      try { stage.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
+      pts.set(e.pointerId, rel(e));
+      const el = img();
+      if (el) el.classList.remove('zoom-anim');
+      if (pts.size >= 2) {
+        const [a, b] = two();
+        pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+        pan = null;
+        stage.classList.add('is-gesturing');
+      } else {
+        const p = rel(e);
+        pan = { sx: p.x, sy: p.y, lx: p.x, ly: p.y, moved: false, t: Date.now() };
+      }
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const p = rel(e);
+      pts.set(e.pointerId, p);
+      if (pinch && pts.size >= 2) {
+        const [a, b] = two();
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        st.x += mid.x - pinch.mid.x;
+        st.y += mid.y - pinch.mid.y;
+        if (pinch.dist > 0) zoomAt(st.s * (dist / pinch.dist), mid.x, mid.y);
+        pinch = { dist, mid };
+        if (st.s >= 1) clamp();
+        apply();
+      } else if (pan) {
+        if (!pan.moved && Math.hypot(p.x - pan.sx, p.y - pan.sy) > 6) {
+          pan.moved = true;
+          if (st.s > 1.001) stage.classList.add('is-gesturing');
+        }
+        if (pan.moved && st.s > 1.001) {
+          st.x += p.x - pan.lx;
+          st.y += p.y - pan.ly;
+          clamp();
+          apply();
+        }
+        pan.lx = p.x;
+        pan.ly = p.y;
+      }
+    });
+    function onUp(e) {
+      if (!pts.has(e.pointerId)) return;
+      const tap = pan && pts.size === 1 && !pan.moved && Date.now() - pan.t < 350 && e.type === 'pointerup' ? rel(e) : null;
+      pts.delete(e.pointerId);
+      if (pinch) {
+        if (pts.size >= 2) return;
+        pinch = null;
+        // O dedo que sobrou continua arrastando, sem pular.
+        if (pts.size === 1) {
+          const q = [...pts.values()][0];
+          pan = { sx: q.x, sy: q.y, lx: q.x, ly: q.y, moved: true, t: 0 };
+        } else pan = null;
+        stage.classList.remove('is-gesturing');
+        settle();
+        return;
+      }
+      if (pts.size) return;
+      pan = null;
+      stage.classList.remove('is-gesturing');
+      if (!tap) return;
+      const now = Date.now();
+      if (now - lastTap < 300) {
+        lastTap = 0;
+        clearTimeout(tapTimer);
+        if (st.s > 1.01) animateTo(1, 0, 0);
+        else animateTo(2.5, tap.x - tap.x * 2.5, tap.y - tap.y * 2.5);
+      } else {
+        lastTap = now;
+        const zoomed = st.s > 1.01;
+        const inside = insideContent(tap);
+        tapTimer = setTimeout(() => { if (opts && opts.onTap) opts.onTap({ inside, zoomed }); }, 300);
+      }
+    }
+    stage.addEventListener('pointerup', onUp);
+    stage.addEventListener('pointercancel', onUp);
+    stage.addEventListener('wheel', (e) => {
+      if (!img()) return;
+      e.preventDefault();
+      const el = img();
+      if (el) el.classList.remove('zoom-anim');
+      const p = rel(e);
+      // Pinça no trackpad do Mac chega como wheel com ctrlKey e delta menor.
+      const k = e.ctrlKey ? 0.012 : 0.0025;
+      zoomAt(st.s * Math.exp(-e.deltaY * k), p.x, p.y);
+      if (st.s < 1) { st.s = 1; st.x = 0; st.y = 0; }
+      clamp();
+      apply();
+    }, { passive: false });
+    stage.addEventListener('dblclick', (e) => e.preventDefault());
+    window.addEventListener('resize', () => { if (st.s > 1) { clamp(); apply(); } });
+
+    return {
+      reset() {
+        pts.clear(); pinch = null; pan = null; lastTap = 0; clearTimeout(tapTimer);
+        st.s = 1; st.x = 0; st.y = 0;
+        stage.classList.remove('is-zoomed', 'is-gesturing');
+        const el = img();
+        if (el) { el.classList.remove('zoom-anim'); el.style.transform = ''; }
+      },
+      state: () => ({ ...st }),
+    };
+  }
+
+  const lightboxStage = document.getElementById('lightbox-stage');
+  const lightboxImg = document.getElementById('lightbox-img');
+  const lightboxZoom = makeZoomer(lightboxStage, () => (lightbox.classList.contains('is-photo') ? lightboxImg : null), {
+    // Toque fora da foto (sem zoom) fecha, como antes era o clique no fundo.
+    onTap: ({ inside, zoomed }) => { if (!inside && !zoomed) closeLightbox(); },
+  });
+
   function openLightbox(kind, src) {
+    lightboxZoom.reset();
     lightboxContent.innerHTML = '';
-    const el = document.createElement(kind === 'image' ? 'img' : 'video');
-    el.src = src;
-    if (kind === 'video') el.controls = true;
-    lightboxContent.appendChild(el);
+    if (kind === 'image') {
+      lightbox.classList.add('is-photo');
+      lightboxImg.removeAttribute('src');
+      lightboxImg.src = src;
+      lightboxStage.classList.remove('hidden');
+    } else {
+      lightbox.classList.remove('is-photo');
+      lightboxStage.classList.add('hidden');
+      lightboxImg.removeAttribute('src');
+      const el = document.createElement('video');
+      el.src = src;
+      el.controls = true;
+      el.playsInline = true;
+      lightboxContent.appendChild(el);
+    }
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     lightbox.classList.remove('hidden');
   }
 
-  lightboxClose.addEventListener('click', () => lightbox.classList.add('hidden'));
+  function closeLightbox() {
+    lightbox.classList.add('hidden');
+    lightboxZoom.reset();
+    const vid = lightboxContent.querySelector('video');
+    if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); }
+    lightboxContent.innerHTML = '';
+  }
+
+  lightboxClose.addEventListener('click', () => closeLightbox());
   lightbox.addEventListener('click', (e) => {
-    if (e.target === lightbox) lightbox.classList.add('hidden');
+    if (e.target === lightbox || e.target === lightboxContent) closeLightbox();
   });
+
+  // Zoom da página desligado de vez (Safari/iOS): a foto tem o próprio. Uma
+  // pinça começando numa foto do chat abre ela direto no visualizador.
+  document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2 || !lightbox.classList.contains('hidden')) return;
+    const t = e.touches[0].target;
+    const pic = t && t.closest ? t.closest('img[data-zoom]') : null;
+    if (pic && pic.src) openLightbox('image', pic.src);
+  }, { passive: true });
 
   // ---- aba de mídia ----
   //
@@ -2622,12 +2847,13 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (ephemeralView) { ephemeralView.finish(); return; }
+    if (camOpen) { camEscape(); return; }
     if (activeMenuMsgId !== null) return;
     if (cameraMenuCtl.isOpen() || plusMenuCtl.isOpen()) return;
     if (isEmojiSheetOpen()) {
       closeEmojiSheet();
     } else if (!lightbox.classList.contains('hidden')) {
-      lightbox.classList.add('hidden');
+      closeLightbox();
     } else if (isMediaPanelOpen()) {
       closeMediaPanel();
     } else if (isFavPanelOpen()) {
@@ -3806,37 +4032,42 @@
     return { open: show, close, isOpen: () => open };
   }
 
-  const cameraMenuCtl = makeFloatingMenu(cameraMenu, cameraMenuBackdrop, cameraBtn, () => plusMenuCtl.close());
+  const cameraMenuCtl = makeFloatingMenu(cameraMenu, cameraMenuBackdrop, cameraBtn, () => { plusMenuCtl.close(); setOnce(false); });
   const plusMenuCtl = makeFloatingMenu(plusMenu, plusMenuBackdrop, plusBtn, () => cameraMenuCtl.close());
 
-  // A opção do menu de câmera decide sozinha, no momento do clique, se
-  // aquela foto/vídeo é visualização única - não é um estado que fica
-  // ligado/desligado por aí, então não tem como "esquecer armado" de um
-  // envio pro próximo. Mesma ideia pro anexo da galeria, com sua própria
-  // flag (fileInput e cameraInput são inputs diferentes).
+  // Menu da câmera (v61): "Câmera" abre a câmera própria (#cam), "Galeria"
+  // o seletor de arquivos, e o interruptor "Visualização única" vale pro que
+  // for escolhido. O interruptor é zerado ao abrir o menu e depois de cada
+  // uso (setOnce(false)), então nunca fica armado de um envio pro próximo.
+  // pendingCameraEphemeral/pendingAttachEphemeral guardam a escolha no
+  // momento do clique, porque o change dos inputs chega depois.
   let pendingCameraEphemeral = false;
   let pendingAttachEphemeral = false;
+  let onceArmed = false;
 
-  cameraMenuNormalBtn.addEventListener('click', () => {
+  function setOnce(on) {
+    onceArmed = !!on;
+    cameraMenuOnceBtn.setAttribute('aria-checked', String(onceArmed));
+    cameraMenuOnceBtn.classList.toggle('is-on', onceArmed);
+    const camOnce = document.getElementById('cam-once');
+    if (camOnce) {
+      camOnce.setAttribute('aria-pressed', String(onceArmed));
+      camOnce.classList.toggle('is-on', onceArmed);
+      camOnce.setAttribute('aria-label', onceArmed ? 'Visualização única: ligada' : 'Visualização única: desligada');
+    }
+  }
+
+  cameraMenuCameraBtn.addEventListener('click', () => {
     cameraMenuCtl.close();
-    pendingCameraEphemeral = false;
-    cameraInput.click();
+    openCamera();
   });
-  cameraMenuEphemeralBtn.addEventListener('click', () => {
+  cameraMenuGalleryBtn.addEventListener('click', () => {
     cameraMenuCtl.close();
-    pendingCameraEphemeral = true;
-    cameraInput.click();
-  });
-  cameraMenuAttachBtn.addEventListener('click', () => {
-    cameraMenuCtl.close();
-    pendingAttachEphemeral = false;
+    pendingAttachEphemeral = onceArmed;
+    setOnce(false);
     fileInput.click();
   });
-  cameraMenuAttachEphemeralBtn.addEventListener('click', () => {
-    cameraMenuCtl.close();
-    pendingAttachEphemeral = true;
-    fileInput.click();
-  });
+  cameraMenuOnceBtn.addEventListener('click', () => setOnce(!onceArmed));
 
   // Foca o campo de nome pras rotas que precisam de um myName() não-vazio
   // (enviar mensagem, apagar, reagir, anexar) - o campo mora dentro do
@@ -4056,6 +4287,435 @@
     const wantsEphemeral = pendingCameraEphemeral;
     pendingCameraEphemeral = false;
     uploadFiles(files, wantsEphemeral);
+  });
+
+  // =====================================================================
+  // Câmera própria (v61)
+  //
+  // A câmera do sistema (o <input capture>) não deixa o site escolher nada:
+  // o flash fica no automático do iPhone e o espelhamento da frontal segue o
+  // Ajustes. Esta câmera usa getUserMedia e abre SEMPRE com o flash desligado
+  // e a foto sem espelhar; os dois são botões no topo (o espelho só aparece
+  // na câmera frontal, no modo Foto). A prévia mostra exatamente como a foto
+  // vai sair. Depois de tirar: Refazer / Enviar. "Usar câmera do sistema"
+  // continua disponível (e é pra onde vai quem não tem getUserMedia).
+  //
+  // Flash: traseira com lanterna (torch) acende a lanterna na hora da foto e
+  // fica acesa enquanto grava vídeo; frontal usa a tela branca. Se a
+  // traseira não tiver lanterna disponível no navegador, o botão some.
+  // =====================================================================
+  const cam = document.getElementById('cam');
+  const camVideo = document.getElementById('cam-video');
+  const camReview = document.getElementById('cam-review');
+  const camScreenFlash = document.getElementById('cam-screen-flash');
+  const camMsg = document.getElementById('cam-msg');
+  const camMsgText = document.getElementById('cam-msg-text');
+  const camHintEl = document.getElementById('cam-hint');
+  const camTimer = document.getElementById('cam-timer');
+  const camFlashBtn = document.getElementById('cam-flash');
+  const camMirrorBtn = document.getElementById('cam-mirror');
+  const camOnceBtn = document.getElementById('cam-once');
+  const camShutter = document.getElementById('cam-shutter');
+  const camSwitchBtn = document.getElementById('cam-switch');
+  const camModeBtns = Array.from(cam.querySelectorAll('.cam-mode'));
+  const CAM_FACING_KEY = 'private-chat:cam-facing';
+
+  let camOpen = false;
+  const CAM = {
+    stream: null,
+    facing: 'environment',
+    actualFacing: 'environment',
+    mode: 'photo',
+    flash: false,
+    mirror: false,
+    torchCapable: false,
+    multi: true,
+    opening: 0,
+    busy: false,
+    recorder: null,
+    chunks: [],
+    recStart: 0,
+    recTick: null,
+    discardRec: false,
+    review: null,
+    noMic: false,
+  };
+  try {
+    const saved = localStorage.getItem(CAM_FACING_KEY);
+    if (saved === 'user' || saved === 'environment') CAM.facing = saved;
+  } catch (_) { /* ok */ }
+
+  const camSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const camIsFront = () => CAM.actualFacing === 'user';
+  function camStamp() {
+    const d = new Date();
+    const z = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+  }
+
+  let camHintTimer = null;
+  function camHint(text, ms) {
+    camHintEl.textContent = text;
+    camHintEl.classList.add('show');
+    clearTimeout(camHintTimer);
+    camHintTimer = setTimeout(() => camHintEl.classList.remove('show'), ms || 1400);
+  }
+
+  function paintCam() {
+    const photo = CAM.mode === 'photo';
+    const front = camIsFront();
+    const recording = !!CAM.recorder;
+    cam.classList.toggle('is-review', !!CAM.review);
+    cam.classList.toggle('is-recording', recording);
+    cam.classList.toggle('is-video-mode', !photo);
+    camModeBtns.forEach((b) => {
+      const on = b.dataset.mode === CAM.mode;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    camVideo.classList.toggle('is-mirrored', photo && front && CAM.mirror);
+    const flashAvail = photo ? (CAM.torchCapable || front) : CAM.torchCapable;
+    camFlashBtn.classList.toggle('hidden', !flashAvail);
+    camFlashBtn.classList.toggle('is-on', CAM.flash);
+    camFlashBtn.setAttribute('aria-pressed', String(CAM.flash));
+    camFlashBtn.setAttribute('aria-label', CAM.flash ? 'Flash ligado' : 'Flash desligado');
+    camMirrorBtn.classList.toggle('hidden', !(photo && front));
+    camMirrorBtn.classList.toggle('is-on', CAM.mirror);
+    camMirrorBtn.setAttribute('aria-pressed', String(CAM.mirror));
+    camMirrorBtn.setAttribute('aria-label', CAM.mirror ? 'Espelhar foto: ligado' : 'Espelhar foto: desligado');
+    camSwitchBtn.classList.toggle('hidden', !CAM.multi);
+    camSwitchBtn.disabled = recording;
+    camShutter.setAttribute('aria-label', photo ? 'Tirar foto' : (recording ? 'Parar gravação' : 'Gravar vídeo'));
+    camTimer.classList.toggle('hidden', !recording);
+  }
+
+  function setTorch(on) {
+    const track = CAM.stream && CAM.stream.getVideoTracks()[0];
+    if (!track || !CAM.torchCapable || !track.applyConstraints) return Promise.resolve();
+    return track.applyConstraints({ advanced: [{ torch: !!on }] }).catch(() => {});
+  }
+
+  function stopCamStream() {
+    if (CAM.stream) {
+      CAM.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    }
+    CAM.stream = null;
+    camVideo.srcObject = null;
+  }
+
+  function camErrorText(err) {
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'O navegador não liberou a câmera. No iPhone: toque em "aA" na barra do Safari › Ajustes do Site › Câmera › Permitir. Ou use a câmera do sistema.';
+    }
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'Nenhuma câmera encontrada neste aparelho.';
+    if (name === 'NotReadableError') return 'A câmera está ocupada por outro app. Feche o outro app e tente de novo.';
+    return 'Não deu pra abrir a câmera.';
+  }
+
+  async function startCamStream() {
+    const token = ++CAM.opening;
+    stopCamStream();
+    camMsg.classList.add('hidden');
+    cam.classList.add('is-starting');
+    const photo = CAM.mode === 'photo';
+    const video = {
+      facingMode: { ideal: CAM.facing },
+      width: { ideal: photo ? 4032 : 1920 },
+      height: { ideal: photo ? 3024 : 1080 },
+    };
+    let stream = null;
+    let error = null;
+    CAM.noMic = false;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: !photo });
+    } catch (err) {
+      error = err;
+      // Vídeo: se foi o microfone que falhou, grava sem som em vez de travar.
+      if (!photo) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+          CAM.noMic = true;
+          error = null;
+        } catch (err2) { error = err2; }
+      }
+    }
+    if (token !== CAM.opening || !camOpen) {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    cam.classList.remove('is-starting');
+    if (!stream) {
+      camMsgText.textContent = camErrorText(error);
+      camMsg.classList.remove('hidden');
+      return;
+    }
+    CAM.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    const settings = (track && track.getSettings) ? track.getSettings() : {};
+    CAM.actualFacing = settings.facingMode === 'user' || settings.facingMode === 'environment' ? settings.facingMode : CAM.facing;
+    let caps = {};
+    try { caps = (track && track.getCapabilities) ? track.getCapabilities() : {}; } catch (_) { caps = {}; }
+    CAM.torchCapable = !!caps.torch;
+    if (track) {
+      track.onended = () => {
+        if (camOpen && !document.hidden && !CAM.review && CAM.stream === stream) startCamStream();
+      };
+    }
+    camVideo.srcObject = stream;
+    camVideo.play().catch(() => {});
+    if (CAM.noMic) camHint('Sem acesso ao microfone: o vídeo vai sem som', 2600);
+    if (CAM.flash && !photo) setTorch(true);
+    paintCam();
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const n = devs.filter((d) => d.kind === 'videoinput').length;
+      CAM.multi = n !== 1;
+    } catch (_) { CAM.multi = true; }
+    if (token === CAM.opening) paintCam();
+  }
+
+  function openCamera() {
+    if (!myName()) { focusNameInput(); return; }
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) || window.isSecureContext === false) {
+      useSystemCamera();
+      return;
+    }
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    camOpen = true;
+    CAM.mode = 'photo';
+    CAM.flash = false;
+    CAM.mirror = false;
+    CAM.torchCapable = false;
+    CAM.actualFacing = CAM.facing;
+    setReview(null);
+    setOnce(onceArmed);
+    cam.classList.remove('hidden');
+    paintCam();
+    startCamStream();
+  }
+
+  function closeCamera() {
+    if (!camOpen) return;
+    camOpen = false;
+    CAM.opening++;
+    if (CAM.recorder) {
+      CAM.discardRec = true;
+      try { CAM.recorder.stop(); } catch (_) { /* ok */ }
+    }
+    clearInterval(CAM.recTick);
+    setReview(null, true);
+    stopCamStream();
+    camScreenFlash.classList.remove('is-on');
+    camMsg.classList.add('hidden');
+    cam.classList.add('hidden');
+    cam.classList.remove('is-starting');
+    setOnce(false);
+  }
+
+  // Saída pra câmera nativa: leva junto a escolha de visualização única.
+  function useSystemCamera() {
+    pendingCameraEphemeral = onceArmed;
+    closeCamera();
+    setOnce(false);
+    cameraInput.click();
+  }
+
+  function setReview(file, quiet) {
+    if (CAM.review) URL.revokeObjectURL(CAM.review.url);
+    const old = camReview.querySelector('video');
+    if (old) { old.pause(); old.removeAttribute('src'); old.load(); }
+    camReview.replaceChildren();
+    if (!file) {
+      CAM.review = null;
+      if (!quiet && CAM.stream) camVideo.play().catch(() => {});
+      paintCam();
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    CAM.review = { file, url };
+    const isVideo = file.type.startsWith('video/');
+    const el = document.createElement(isVideo ? 'video' : 'img');
+    el.className = 'cam-review-media';
+    if (isVideo) {
+      el.controls = true;
+      el.playsInline = true;
+      el.loop = true;
+      el.autoplay = true;
+    } else {
+      el.alt = 'Foto tirada';
+      el.draggable = false;
+    }
+    el.src = url;
+    camReview.appendChild(el);
+    if (isVideo) el.play().catch(() => {});
+    camVideo.pause();
+    setTorch(false);
+    paintCam();
+  }
+
+  async function takePhoto() {
+    if (CAM.busy || !CAM.stream || CAM.review) return;
+    const w = camVideo.videoWidth;
+    const h = camVideo.videoHeight;
+    if (!w || !h) return;
+    CAM.busy = true;
+    const front = camIsFront();
+    let torchOn = false;
+    try {
+      if (CAM.flash) {
+        if (front) {
+          camScreenFlash.classList.add('is-on');
+          await camSleep(380);
+        } else if (CAM.torchCapable) {
+          await setTorch(true);
+          torchOn = true;
+          await camSleep(650);
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (front && CAM.mirror) {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(camVideo, 0, 0, w, h);
+      cam.classList.add('is-snap');
+      setTimeout(() => cam.classList.remove('is-snap'), 160);
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('toBlob');
+      if (!camOpen) return;
+      setReview(new File([blob], `foto-${camStamp()}.jpg`, { type: 'image/jpeg' }));
+    } catch (_) {
+      camHint('Não deu pra tirar a foto. Tenta de novo.', 2200);
+    } finally {
+      if (torchOn) setTorch(false);
+      camScreenFlash.classList.remove('is-on');
+      CAM.busy = false;
+    }
+  }
+
+  function pickRecorderType() {
+    const list = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    return list.find((t) => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || '';
+  }
+
+  function paintRecTimer() {
+    const sec = Math.floor((Date.now() - CAM.recStart) / 1000);
+    camTimer.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  }
+
+  function startRecording() {
+    if (!CAM.stream || CAM.recorder || CAM.review) return;
+    if (!window.MediaRecorder) {
+      camHint('Este navegador não grava vídeo aqui. Use a câmera do sistema.', 2600);
+      return;
+    }
+    const type = pickRecorderType();
+    let rec;
+    try {
+      rec = new MediaRecorder(CAM.stream, type ? { mimeType: type, videoBitsPerSecond: 6000000 } : undefined);
+    } catch (_) {
+      try { rec = new MediaRecorder(CAM.stream); } catch (e2) {
+        camHint('Não deu pra gravar. Use a câmera do sistema.', 2600);
+        return;
+      }
+    }
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = () => {
+      const mt = ((rec.mimeType || type || 'video/mp4').split(';')[0]) || 'video/mp4';
+      const ext = mt.includes('webm') ? 'webm' : (mt.includes('quicktime') ? 'mov' : 'mp4');
+      CAM.recorder = null;
+      clearInterval(CAM.recTick);
+      if (CAM.flash && !CAM.discardRec) setTorch(false);
+      if (CAM.discardRec || !camOpen) { CAM.discardRec = false; paintCam(); return; }
+      const blob = new Blob(chunks, { type: mt });
+      if (!blob.size) { camHint('A gravação veio vazia. Tenta de novo.', 2200); paintCam(); return; }
+      setReview(new File([blob], `video-${camStamp()}.${ext}`, { type: mt }));
+    };
+    rec.start(1000);
+    CAM.recorder = rec;
+    CAM.recStart = Date.now();
+    paintRecTimer();
+    clearInterval(CAM.recTick);
+    CAM.recTick = setInterval(paintRecTimer, 500);
+    paintCam();
+  }
+
+  function stopRecording() {
+    if (CAM.recorder && CAM.recorder.state !== 'inactive') {
+      try { CAM.recorder.stop(); } catch (_) { /* ok */ }
+    }
+  }
+
+  function camEscape() {
+    if (CAM.review) setReview(null);
+    else closeCamera();
+  }
+
+  camShutter.addEventListener('click', () => {
+    if (CAM.review) return;
+    if (CAM.mode === 'photo') takePhoto();
+    else if (CAM.recorder) stopRecording();
+    else startRecording();
+  });
+  camFlashBtn.addEventListener('click', () => {
+    CAM.flash = !CAM.flash;
+    if (CAM.mode === 'video') setTorch(CAM.flash);
+    camHint(CAM.flash ? 'Flash ligado' : 'Flash desligado');
+    paintCam();
+  });
+  camMirrorBtn.addEventListener('click', () => {
+    CAM.mirror = !CAM.mirror;
+    camHint(CAM.mirror ? 'Foto espelhada' : 'Foto sem espelhar');
+    paintCam();
+  });
+  camOnceBtn.addEventListener('click', () => {
+    setOnce(!onceArmed);
+    camHint(onceArmed ? 'Visualização única ligada' : 'Visualização única desligada');
+  });
+  camSwitchBtn.addEventListener('click', () => {
+    if (CAM.recorder || CAM.review) return;
+    CAM.facing = camIsFront() ? 'environment' : 'user';
+    try { localStorage.setItem(CAM_FACING_KEY, CAM.facing); } catch (_) { /* ok */ }
+    CAM.actualFacing = CAM.facing;
+    paintCam();
+    startCamStream();
+  });
+  camModeBtns.forEach((b) => b.addEventListener('click', () => {
+    const m = b.dataset.mode;
+    if (m === CAM.mode || CAM.recorder || CAM.review) return;
+    setTorch(false);
+    CAM.mode = m;
+    paintCam();
+    startCamStream();
+  }));
+  document.getElementById('cam-close').addEventListener('click', closeCamera);
+  document.getElementById('cam-retake').addEventListener('click', () => setReview(null));
+  document.getElementById('cam-send').addEventListener('click', () => {
+    if (!CAM.review) return;
+    const file = CAM.review.file;
+    const once = onceArmed;
+    closeCamera();
+    uploadFiles([file], once);
+  });
+  document.getElementById('cam-native').addEventListener('click', useSystemCamera);
+  document.getElementById('cam-msg-native').addEventListener('click', useSystemCamera);
+
+  // App em segundo plano: o iPhone corta a câmera. Gravação em andamento vira
+  // prévia; na volta, a câmera religa sozinha.
+  document.addEventListener('visibilitychange', () => {
+    if (!camOpen) return;
+    if (document.hidden) {
+      if (CAM.recorder) stopRecording();
+      return;
+    }
+    const track = CAM.stream && CAM.stream.getVideoTracks()[0];
+    if (!CAM.review && (!track || track.readyState === 'ended')) startCamStream();
   });
 
   // =====================================================================
