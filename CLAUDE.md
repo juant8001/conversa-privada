@@ -579,3 +579,9 @@ flag.
 - Teste: `~/Developer/pc54-tools/v63/ui-test-v63.js [chromium|webkit]`
   (relógio do servidor adiantado pra uma hora igual por preload; enquete
   falsa via `page.route`).
+- **REGRA (cache do Cloudflare)**: o asdfchat.fun reescreve o Cache-Control
+  do app.js/style.css pra `max-age=14400`, então o navegador segura o arquivo
+  antigo por até 4h. A página (index.html) não fica em cache, por isso
+  **toda versão nova troca o `?v=` do `app.js` e do `style.css` no
+  index.html** (ex.: `app.js?v=63`). Sem isso a versão nova só aparece horas
+  depois. Mexer só no index.html não reinicia o servidor.
