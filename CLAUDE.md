@@ -553,3 +553,29 @@ flag.
   (caso de 2026-12-11), sai na próxima leitura. No painel, `renderGaBoard`
   (app.js) mostra o mesmo resumo no topo (`#ga-board`).
 
+
+## v63 (hora igual, troféu do TGA, coração pros dois, quem viu a foto)
+
+- **Hora igual**: `isHoraIgual(ts)` (hora == minuto no relógio de quem vê) põe
+  `.is-hora-igual` na bolha de texto (`buildBubbleContent`): brilho dourado
+  no texto, aura e uma faixa de luz (`::before`). Sem animação com
+  `prefers-reduced-motion`.
+- **Troféu**: `gaChampions` (topo do app.js, antes do render) = quem fez mais
+  pontos na enquete (empate = todos do topo), só com a votação fechada.
+  `updateGaChampions()` roda quando o `/api/game-awards` responde e corrige os
+  `.msg-sender[data-name]`, o `#presence-text` e o painel de presença.
+  Estatueta própria (SVG `trophySvg`, id de degradê único por cópia), não o
+  troféu oficial. O **banner saiu** (HTML e JS); o painel abre pelo cartão da
+  apuração.
+- **Coração pros dois**: `shareHeartFx()` → `POST /api/heart-fx` (nada
+  gravado, 1 a cada 1,5s) → SSE `heart-fx`; o outro toca `playHeartFx()` se a
+  aba estiver visível e mostra um toast. Quem desenhou ignora o eco.
+- **Quem viu a foto**: `POST /api/messages/:id/seen` soma 1 em
+  `msg.photoViews` `[{name, count, lastAt}]` (só foto: nada de GIF, figurinha,
+  vídeo ou visualização única; quem mandou não conta) → SSE
+  `message-photo-viewed`. `openLightbox(kind, src, {id, sender})` conta e
+  mostra `#lightbox-views`; a bolha ganha `.photo-views` depois das reações.
+  `/api/media-list` devolve `photoViews`.
+- Teste: `~/Developer/pc54-tools/v63/ui-test-v63.js [chromium|webkit]`
+  (relógio do servidor adiantado pra uma hora igual por preload; enquete
+  falsa via `page.route`).

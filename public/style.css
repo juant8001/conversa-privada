@@ -3686,3 +3686,92 @@ body::before {
 .ga-pick.is-hit { border-color: #63c07a; background: rgba(99,192,122,0.14); }
 .ga-pick.is-miss { opacity: 0.8; }
 .ga-pick.is-none { color: var(--muted); }
+
+
+/* =====================================================================
+   v63: brilho nas mensagens de "hora igual" (15:15, 20:20...) e troféu
+   de quem ganhou a aposta do The Game Awards.
+   ===================================================================== */
+.bubble.is-hora-igual {
+  border-color: rgba(242, 193, 78, 0.55);
+  animation: hora-igual-aura 3.2s ease-in-out infinite;
+}
+.bubble.is-hora-igual .bubble-text {
+  color: #fff6dc;
+  animation: hora-igual-texto 3.2s ease-in-out infinite;
+}
+/* faixa de luz que passa por cima do balão de tempos em tempos */
+.bubble.is-hora-igual::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 38%, rgba(255, 236, 170, 0.28) 48%, rgba(255, 255, 255, 0.5) 50%, rgba(255, 236, 170, 0.28) 52%, transparent 62%);
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  background-position: 130% 0;
+  mix-blend-mode: screen;
+  animation: hora-igual-faixa 3.2s ease-in-out infinite;
+}
+.bubble.is-hora-igual .msg-time { color: #f2c14e; }
+@keyframes hora-igual-texto {
+  0%, 100% { text-shadow: 0 0 4px rgba(255, 214, 120, 0.45), 0 0 10px rgba(242, 193, 78, 0.25); }
+  50%      { text-shadow: 0 0 6px rgba(255, 228, 150, 0.95), 0 0 16px rgba(242, 193, 78, 0.6), 0 0 26px rgba(242, 160, 60, 0.3); }
+}
+@keyframes hora-igual-aura {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(242, 193, 78, 0), 0 0 8px rgba(242, 193, 78, 0.18); }
+  50%      { box-shadow: 0 0 0 1px rgba(242, 193, 78, 0.25), 0 0 18px rgba(242, 193, 78, 0.35); }
+}
+@keyframes hora-igual-faixa {
+  0%   { background-position: 130% 0; }
+  55%  { background-position: -30% 0; }
+  100% { background-position: -30% 0; }
+}
+/* quem pediu menos movimento fica só com o brilho parado */
+@media (prefers-reduced-motion: reduce) {
+  .bubble.is-hora-igual,
+  .bubble.is-hora-igual .bubble-text,
+  .bubble.is-hora-igual::before { animation: none !important; }
+  .bubble.is-hora-igual .bubble-text { text-shadow: 0 0 6px rgba(255, 228, 150, 0.8), 0 0 14px rgba(242, 193, 78, 0.45); }
+  .bubble.is-hora-igual::before { display: none; }
+}
+
+.ga-trophy {
+  display: inline-block;
+  height: 1.3em;
+  min-height: 13px;
+  aspect-ratio: 12 / 20;
+  margin-left: 0.3em;
+  vertical-align: -0.28em;
+  flex: none;
+  filter: drop-shadow(0 0 3px rgba(242, 193, 78, 0.55));
+}
+.ga-trophy svg { display: block; width: 100%; height: 100%; }
+.presence-text .ga-trophy { margin-right: 0.1em; }
+
+/* v63: "Fulano viu essa foto 4x" - embaixo da foto e no visualizador */
+.photo-views {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 3px 6px 0;
+  line-height: 1.3;
+}
+.lightbox-views {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 2;
+  max-width: calc(100% - 32px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}

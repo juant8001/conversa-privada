@@ -613,7 +613,11 @@
     const shortText = top ? `${top.name} · ${personStatusTextShort(top)}` : 'ninguém por aqui';
     const fullText = top ? `${top.name} · ${personStatusText(top)}` : 'ninguém mais por aqui ainda';
     if (presenceTextEl) {
-      presenceTextEl.textContent = shortText;
+      if (top && isGaChampion(top.name)) {
+        presenceTextEl.replaceChildren(document.createTextNode(top.name), makeTrophyBadge(), document.createTextNode(` · ${personStatusTextShort(top)}`));
+      } else {
+        presenceTextEl.textContent = shortText;
+      }
       presenceTextEl.dataset.state = state;
     }
     if (presenceBtn) presenceBtn.title = `${fullText} — toque pra ver quem está aqui`;
@@ -1399,6 +1403,74 @@
     return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
   }
 
+  // v63: mensagem mandada numa "hora igual" (15:15, 20:20, 00:00...) - hora
+  // e minuto iguais no relógio de quem está olhando - ganha brilho no texto.
+  function isHoraIgual(ts) {
+    if (!ts) return false;
+    const d = new Date(ts);
+    return d.getHours() === d.getMinutes();
+  }
+
+  // v63: troféu ao lado do nome de quem ganhou a aposta do The Game Awards
+  // (mais pontos na enquete; empate = os dois). gaChampions mora aqui em
+  // cima porque renderMessage usa antes do bloco da enquete existir;
+  // a lista é preenchida por updateGaChampions() quando o /api/game-awards
+  // responde. Estatueta própria (não é o troféu oficial do evento).
+  let gaChampions = [];
+  function isGaChampion(name) {
+    return !!name && gaChampions.includes(name.trim().toLowerCase());
+  }
+  let trophySeq = 0;
+  const trophySvg = (gid) => '<svg viewBox="0 0 12 20" aria-hidden="true" focusable="false">'
+    + '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">'
+    + '<stop offset="0" stop-color="#fff3c4"/><stop offset=".45" stop-color="#f2c14e"/><stop offset="1" stop-color="#a87412"/>'
+    + '</linearGradient></defs>'
+    + '<path fill="url(#' + gid + ')" d="M6 .6l1.25 2.6 2.85.35-2.1 1.95.55 2.8L6 6.9 3.45 8.3 4 5.5 1.9 3.55l2.85-.35z"/>'
+    + '<path fill="url(#' + gid + ')" d="M5.35 8.6h1.3l.55 6.2H4.8z"/>'
+    + '<rect x="3.3" y="14.6" width="5.4" height="1.6" rx=".4" fill="#3a3a44"/>'
+    + '<rect x="2" y="16.1" width="8" height="3.2" rx=".6" fill="#26262e"/>'
+    + '<rect x="2" y="16.1" width="8" height=".55" fill="#f2c14e" opacity=".85"/>'
+    + '</svg>';
+  function makeTrophyBadge() {
+    const b = document.createElement('span');
+    b.className = 'ga-trophy';
+    b.title = 'Ganhou a aposta do The Game Awards 2026';
+    b.setAttribute('role', 'img');
+    b.setAttribute('aria-label', 'troféu do The Game Awards');
+    trophySeq += 1;
+    b.innerHTML = trophySvg(`tga-gold-${trophySeq}`);
+    return b;
+  }
+  // v63: "Fulano viu essa foto 4x". photoViewsCache guarda a última lista
+  // conhecida de cada mensagem (vale pra foto aberta pela aba Mídia, que pode
+  // não estar no lote carregado da conversa).
+  const photoViewsCache = new Map();
+  function isCountablePhotoMsg(m) {
+    return !!m && m.type === 'image' && !m.deleted && !m.ephemeral && !m.gif && m.mimeType !== 'image/gif';
+  }
+  function photoViewsText(sender, views) {
+    return (views || [])
+      .filter((v) => v && v.count > 0 && !sameName(v.name, sender))
+      .map((v) => `${sameName(v.name, myName()) ? 'Você' : v.name} viu essa foto ${v.count}x`)
+      .join(' · ');
+  }
+  function buildPhotoViews(m) {
+    const text = photoViewsText(m.sender, m.photoViews);
+    if (!text) return null;
+    const el = document.createElement('div');
+    el.className = 'photo-views';
+    el.textContent = `👁 ${text}`;
+    return el;
+  }
+
+  function setTrophy(el, name) {
+    if (!el) return;
+    const has = el.querySelector(':scope > .ga-trophy');
+    const want = isGaChampion(name);
+    if (want && !has) el.appendChild(makeTrophyBadge());
+    else if (!want && has) has.remove();
+  }
+
   async function handleDeleteClick(id) {
     if (!myName()) {
       focusNameInput();
@@ -1794,7 +1866,10 @@
     if (reactions && reactions.length) {
       const wasNearBottom = isNearBottom();
       const m = loadedMessages.find((x) => x.id === id) || { id, reactions };
-      body.appendChild(buildReactions({ ...m, reactions }));
+      const pvEl = body.querySelector(':scope > .photo-views');
+      const rEl = buildReactions({ ...m, reactions });
+      if (pvEl) body.insertBefore(rEl, pvEl);
+      else body.appendChild(rEl);
       if (wasNearBottom) scrollToBottom();
     }
   }
@@ -1815,6 +1890,7 @@
       textEl.className = 'bubble-text';
       renderRich(textEl, m.text);
       bubble.appendChild(textEl);
+      if (isHoraIgual(m.ts)) bubble.classList.add('is-hora-igual');
       // A hora é absoluta no canto do balão (ver .msg-time); a ordem no DOM
       // não muda onde ela aparece, mas deixamos por último por clareza.
       const timeEl = makeTimeEl(m.ts);
@@ -1859,7 +1935,7 @@
         img.addEventListener('load', () => fixMediaRatio(img, img.naturalWidth, img.naturalHeight), { once: true });
       }
       img.dataset.zoom = '1';
-      img.addEventListener('click', () => openLightbox('image', img.src));
+      img.addEventListener('click', () => openLightbox('image', img.src, isCountablePhotoMsg(m) ? { id: m.id, sender: m.sender } : null));
       wrap.appendChild(img);
       if (isGifMessage(m)) {
         const badge = document.createElement('span');
@@ -2206,6 +2282,8 @@
       const senderEl = document.createElement('div');
       senderEl.className = 'msg-sender';
       senderEl.textContent = m.sender;
+      senderEl.dataset.name = m.sender || '';
+      setTrophy(senderEl, m.sender);
       senderEl.style.color = color;
       body.appendChild(senderEl);
     }
@@ -2277,6 +2355,10 @@
     // por aqui, então nada se perde ao paginar pra trás / trocar de nome.
     if (!m.deleted && m.reactions && m.reactions.length) {
       body.appendChild(buildReactions(m));
+    }
+    if (isCountablePhotoMsg(m)) {
+      const pv = buildPhotoViews(m);
+      if (pv) body.appendChild(pv);
     }
 
     // As ações da mensagem (Responder / Copiar / Apagar) não vivem mais como
@@ -2529,7 +2611,58 @@
     onTap: ({ inside, zoomed }) => { if (!inside && !zoomed) closeLightbox(); },
   });
 
-  function openLightbox(kind, src) {
+  // v63: legenda "Fulano viu essa foto Nx" no visualizador + contagem.
+  let lightboxPhoto = null; // { id, sender } da foto aberta agora
+  const lightboxViewsEl = document.createElement('div');
+  lightboxViewsEl.id = 'lightbox-views';
+  lightboxViewsEl.className = 'lightbox-views hidden';
+  lightbox.appendChild(lightboxViewsEl);
+
+  function knownPhotoViews(id) {
+    const m = loadedMessages.find((x) => x.id === id);
+    if (m && m.photoViews) return m.photoViews;
+    return photoViewsCache.get(id) || [];
+  }
+  function renderLightboxViews() {
+    const text = lightboxPhoto ? photoViewsText(lightboxPhoto.sender, knownPhotoViews(lightboxPhoto.id)) : '';
+    lightboxViewsEl.textContent = text ? `👁 ${text}` : '';
+    lightboxViewsEl.classList.toggle('hidden', !text);
+  }
+  function applyPhotoViews(id, photoViews) {
+    photoViewsCache.set(id, photoViews || []);
+    patchLoadedMessage(id, { photoViews });
+    const row = messagesEl.querySelector(`.msg-row[data-id="${id}"]`);
+    const body = row && row.querySelector('.msg-body');
+    if (body) {
+      const m = loadedMessages.find((x) => x.id === id);
+      const old = body.querySelector(':scope > .photo-views');
+      const fresh = m ? buildPhotoViews(m) : null;
+      if (old && fresh) old.replaceWith(fresh);
+      else if (old) old.remove();
+      else if (fresh) body.appendChild(fresh);
+    }
+    if (lightboxPhoto && lightboxPhoto.id === id) renderLightboxViews();
+  }
+  async function countPhotoView(info) {
+    if (!info || !info.id || !myName() || sameName(info.sender, myName())) return;
+    try {
+      const res = await fetch(api(`/api/messages/${info.id}/seen`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requesterName: myName() }),
+      });
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d && Array.isArray(d.photoViews)) applyPhotoViews(info.id, d.photoViews);
+    } catch (e) {
+      // sem rede: essa abertura só não conta
+    }
+  }
+
+  function openLightbox(kind, src, photoInfo) {
+    lightboxPhoto = kind === 'image' && photoInfo && photoInfo.id ? photoInfo : null;
+    renderLightboxViews();
+    if (lightboxPhoto) countPhotoView(lightboxPhoto);
     lightboxZoom.reset();
     lightboxContent.innerHTML = '';
     if (kind === 'image') {
@@ -2552,6 +2685,8 @@
   }
 
   function closeLightbox() {
+    lightboxPhoto = null;
+    lightboxViewsEl.classList.add('hidden');
     lightbox.classList.add('hidden');
     lightboxZoom.reset();
     const vid = lightboxContent.querySelector('video');
@@ -2571,7 +2706,11 @@
     if (e.touches.length !== 2 || !lightbox.classList.contains('hidden')) return;
     const t = e.touches[0].target;
     const pic = t && t.closest ? t.closest('img[data-zoom]') : null;
-    if (pic && pic.src) openLightbox('image', pic.src);
+    if (pic && pic.src) {
+      const prow = pic.closest('.msg-row');
+      const pm = prow ? loadedMessages.find((x) => x.id === prow.dataset.id) : null;
+      openLightbox('image', pic.src, isCountablePhotoMsg(pm) ? { id: pm.id, sender: pm.sender } : null);
+    }
   }, { passive: true });
 
   // ---- aba de mídia ----
@@ -2697,7 +2836,9 @@
 
     // O ÚNICO ponto em que o arquivo cheio é baixado.
     tile.addEventListener('click', () => {
-      openLightbox(item.type === 'video' ? 'video' : 'image', api(`/api/media/${item.mediaId}`));
+      if (item.type !== 'video' && item.photoViews && !photoViewsCache.has(item.id)) photoViewsCache.set(item.id, item.photoViews);
+      openLightbox(item.type === 'video' ? 'video' : 'image', api(`/api/media/${item.mediaId}`),
+        item.type === 'video' || item.gif || item.mimeType === 'image/gif' ? null : { id: item.id, sender: item.sender });
     });
 
     return tile;
@@ -3305,6 +3446,18 @@
       const { id, starredBy } = JSON.parse(evt.data);
       patchLoadedMessage(id, { starredBy });
       applyStar(id, starredBy);
+    });
+    es.addEventListener('message-photo-viewed', (evt) => {
+      const { id, photoViews } = JSON.parse(evt.data);
+      applyPhotoViews(id, photoViews);
+    });
+    // v63: o outro desenhou o coração - toca aqui também (se a tela estiver
+    // aberta; aba escondida não tem quem veja).
+    es.addEventListener('heart-fx', (evt) => {
+      const d = JSON.parse(evt.data);
+      if (!heartEnabled || !d || sameName(d.by, myName()) || document.visibilityState !== 'visible') return;
+      playHeartFx();
+      toast(`${d.by} desenhou um coração 💗`);
     });
     es.addEventListener('heart-changed', (evt) => {
       try {
@@ -7440,6 +7593,7 @@
       const name = document.createElement('div');
       name.className = 'presence-name';
       name.textContent = p.name;
+      setTrophy(name, p.name);
       if (isMe) {
         const you = document.createElement('span');
         you.className = 'presence-you';
@@ -7755,6 +7909,15 @@
     }
   }
 
+  // v63: avisa o servidor pra animação tocar na tela do outro também.
+  function shareHeartFx() {
+    fetch(api('/api/heart-fx'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: myName() }),
+    }).catch(() => {});
+  }
+
   let heartFxTimer = null;
   function playHeartFx(photoUrl) {
     const url = photoUrl || heartPhotoUrl;
@@ -8005,6 +8168,7 @@
       heartPending = null;
       heartInkEnd(true);
       playHeartFx();
+      shareHeartFx();
       return;
     }
     // Pode ser a primeira metade de um coração em dois traços.
@@ -8294,8 +8458,7 @@
   // fora do cabeçalho de propósito - o cabeçalho já não tinha espaço
   // sobrando pros ícones + o texto de presença.
   // =====================================================================
-  const gaBanner = document.getElementById('ga-banner');
-  const gaBannerText = document.getElementById('ga-banner-text');
+  // v63: o banner saiu - o painel abre pelo cartão "Apuração" no chat.
   const gaPanel = document.getElementById('game-awards-panel');
   const gaBack = document.getElementById('ga-back');
   const gaScoreEl = document.getElementById('ga-score');
@@ -8309,12 +8472,12 @@
   }
 
   async function loadGameAwards() {
-    if (!myName() || !gaBanner) return;
+    if (!myName() || !gaPanel) return;
     try {
       const res = await fetch(api(`/api/game-awards?name=${encodeURIComponent(myName())}`));
       if (!res.ok) return;
       gaState = await res.json();
-      renderGaBanner();
+      updateGaChampions();
       if (isGaPanelOpen()) renderGaPanel();
     } catch (e) {
       // sem rede: banner/painel ficam com o que já tinham
@@ -8328,22 +8491,22 @@
     return { mine: mine ? mine.score : 0, other: other ? other.score : 0 };
   }
 
-  function renderGaBanner() {
-    if (!gaBanner) return;
-    if (!gaState || !gaState.showBanner) {
-      gaBanner.classList.add('hidden');
-      return;
+  // v63: quem ganhou a aposta (mais pontos; empate = todos do topo). Só
+  // depois da votação fechar e de ter categoria decidida. Quando muda,
+  // atualiza os nomes já desenhados sem redesenhar a conversa.
+  function updateGaChampions() {
+    let next = [];
+    if (gaState && !gaState.votingOpen && gaState.decided > 0) {
+      const sc = gaState.score || [];
+      if (sc.length && sc[0].score > 0) {
+        next = sc.filter((s) => s.score === sc[0].score).map((s) => String(s.name).trim().toLowerCase());
+      }
     }
-    gaBanner.classList.remove('hidden');
-    const myVotesCount = Object.keys(gaState.myVotes || {}).length;
-    if (gaState.decided > 0) {
-      const sc = gaMyScore();
-      gaBannerText.textContent = `🏆 The Game Awards — placar ${sc.mine} x ${sc.other} (${gaState.decided}/${gaState.total} categorias decididas)`;
-    } else if (gaState.votingOpen) {
-      gaBannerText.textContent = `🏆 The Game Awards — você votou em ${myVotesCount}/${gaState.total}. Toque pra palpitar!`;
-    } else {
-      gaBannerText.textContent = '🏆 The Game Awards — votação encerrada, esperando os resultados';
-    }
+    if (next.join('|') === gaChampions.join('|')) return;
+    gaChampions = next;
+    document.querySelectorAll('.msg-sender[data-name]').forEach((el) => setTrophy(el, el.dataset.name));
+    renderPresenceHeader();
+    if (presenceOverlay && !presenceOverlay.classList.contains('hidden')) renderPresencePanel();
   }
 
   function gaDeadlineText() {
@@ -8554,7 +8717,6 @@
     if (gaPanel) gaPanel.classList.add('hidden');
   }
 
-  if (gaBanner) gaBanner.addEventListener('click', openGaPanel);
   if (gaBack) gaBack.addEventListener('click', closeGaPanel);
 
   if (gaList) {
@@ -8583,7 +8745,6 @@
           return;
         }
         gaState = data.state;
-        renderGaBanner();
         renderGaPanel();
       } catch (err) {
         toast('Erro de conexão.');
@@ -8611,7 +8772,6 @@
           return;
         }
         gaState = data.state;
-        renderGaBanner();
         renderGaPanel();
       } catch (err) {
         toast('Erro de conexão.');

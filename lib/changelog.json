@@ -1,5 +1,17 @@
 [
   {
+    "version": "v63",
+    "date": "2026-12-16",
+    "title": "Horas iguais brilhando, troféu do The Game Awards, coração pros dois e quem viu suas fotos",
+    "items": [
+      "Mensagem mandada numa hora igual (15:15, 20:20, 00:00...) ganha um brilho dourado no texto.",
+      "Quem ganhou a aposta do The Game Awards agora tem um troféu ao lado do nome: nas mensagens, no topo do chat e na lista de quem está aqui.",
+      "O banner do The Game Awards saiu do topo. O painel com todos os vencedores continua abrindo pelo cartão da apuração.",
+      "Quando um dos dois desenha o coração na tela e o outro está com o chat aberto, a animação com a foto aparece pros dois.",
+      "Contador de visualizações: cada vez que alguém abre uma foto (na conversa ou na aba Mídia) conta, e aparece embaixo dela e na foto aberta, tipo \"Juan viu essa foto 4x\". Quem mandou a foto não conta."
+    ]
+  },
+  {
     "version": "v62",
     "date": "2026-12-11",
     "title": "Quem votou em quê no The Game Awards e as novidades de volta no chat",

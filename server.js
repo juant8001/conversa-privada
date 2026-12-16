@@ -1339,6 +1339,53 @@ roomRouter.post('/api/messages/:id/star', requireAuth, express.json(), (req, res
   }
 });
 
+// ===== v63: contador de visualizações de foto =====
+// Cada vez que alguém abre uma foto em tela cheia (pela conversa ou pela aba
+// Mídia) conta 1 pra essa pessoa: msg.photoViews = [{name, count, lastAt}].
+// Quem mandou a foto não conta (abrir a própria foto não é "ver"). GIF,
+// figurinha, vídeo e visualização única ficam de fora.
+function isCountablePhoto(msg) {
+  return msg && msg.type === 'image' && !msg.deleted && !msg.ephemeral && !msg.gif && msg.mimeType !== 'image/gif';
+}
+roomRouter.post('/api/messages/:id/seen', requireAuth, express.json(), (req, res) => {
+  const name = String((req.body && req.body.requesterName) || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'invalid' });
+  try {
+    const data = loadWithSessionKey(req);
+    const msg = data.messages.find((m) => m.id === req.params.id);
+    if (!msg) return res.status(404).json({ error: 'not_found' });
+    if (!isCountablePhoto(msg)) return res.status(400).json({ error: 'invalid' });
+    const list = Array.isArray(msg.photoViews) ? msg.photoViews : [];
+    if (sameSender(msg.sender, name)) return res.json({ ok: true, counted: false, photoViews: list });
+    let entry = list.find((v) => sameSender(v.name, name));
+    if (!entry) { entry = { name, count: 0 }; list.push(entry); }
+    entry.count = (entry.count || 0) + 1;
+    entry.lastAt = Date.now();
+    msg.photoViews = list;
+    store.persist(req.session.key, data);
+    bus.emit('message-photo-viewed', { id: msg.id, photoViews: list });
+    res.json({ ok: true, counted: true, photoViews: list });
+  } catch (e) {
+    console.error(e);
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
+// ===== v63: coração pros dois =====
+// Quem desenha o coração avisa aqui e o SSE repassa: a tela de quem estiver
+// conectado também toca a animação. Nada é gravado.
+let lastHeartFxAt = 0;
+roomRouter.post('/api/heart-fx', requireAuth, express.json(), (req, res) => {
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'invalid' });
+  if (!vault.enabled()) return res.status(404).json({ error: 'off' });
+  const now = Date.now();
+  if (now - lastHeartFxAt < 1500) return res.json({ ok: true, throttled: true });
+  lastHeartFxAt = now;
+  bus.emit('heart-fx', { by: name, at: now });
+  res.json({ ok: true });
+});
+
 // Lista do painel "Favoritas": as mensagens que ESTA pessoa marcou, da mais
 // nova pra mais antiga.
 roomRouter.get('/api/starred', requireAuth, (req, res) => {
@@ -3062,6 +3109,7 @@ roomRouter.get('/api/media-list', requireAuth, (req, res) => {
         // Pra grade marcar com estrela (e o menu do tile dizer "Desfavoritar")
         // o que esta pessoa já favoritou.
         starredBy: m.starredBy,
+        photoViews: m.photoViews,
       });
     }
 
@@ -3166,7 +3214,7 @@ roomRouter.get('/api/stream', requireAuth, (req, res) => {
 
   // Eventos que são só "repasse cru" pro cliente: favoritar, mudança na
   // coleção de figurinhas/GIFs e "digitando…".
-  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed', 'game-awards-changed'].map((name) => {
+  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed', 'game-awards-changed', 'heart-fx', 'message-photo-viewed'].map((name) => {
     const fn = (payload) => {
       res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
