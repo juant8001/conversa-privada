@@ -449,7 +449,12 @@ body::before {
   font-size: 11px;
   font-weight: 600;
   margin: 0 6px 3px;
+  max-width: 100%;
+  white-space: nowrap;
 }
+/* v64: mesmo se algum navegador esticar o nome, ele fica do lado das bolhas */
+.msg-row.me .msg-sender { text-align: right; align-self: flex-end; }
+.msg-row.them .msg-sender { text-align: left; align-self: flex-start; }
 
 .bubble {
   position: relative;
@@ -3737,17 +3742,23 @@ body::before {
   .bubble.is-hora-igual::before { display: none; }
 }
 
+/* v64: tamanho fixo (sem aspect-ratio nem SVG em %). No Safari do iPhone a
+   largura "natural" do SVG em 100% entrava na conta da largura do nome, o
+   .msg-sender esticava até a largura da maior bolha e o nome de quem mandou
+   ia parar na esquerda, longe das próprias mensagens. */
 .ga-trophy {
   display: inline-block;
+  width: 0.78em;
   height: 1.3em;
+  min-width: 8px;
   min-height: 13px;
-  aspect-ratio: 12 / 20;
   margin-left: 0.3em;
   vertical-align: -0.28em;
   flex: none;
+  overflow: visible;
   filter: drop-shadow(0 0 3px rgba(242, 193, 78, 0.55));
 }
-.ga-trophy svg { display: block; width: 100%; height: 100%; }
+.ga-trophy svg { display: block; width: 0.78em; height: 1.3em; min-width: 8px; min-height: 13px; }
 .presence-text .ga-trophy { margin-right: 0.1em; }
 
 /* v63: "Fulano viu essa foto 4x" - embaixo da foto e no visualizador */

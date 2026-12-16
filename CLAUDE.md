@@ -585,3 +585,14 @@ flag.
   **toda versão nova troca o `?v=` do `app.js` e do `style.css` no
   index.html** (ex.: `app.js?v=63`). Sem isso a versão nova só aparece horas
   depois. Mexer só no index.html não reinicia o servidor.
+
+## v64 (troféu bugando o nome no iPhone)
+
+- No Safari do iPhone o `.ga-trophy` (aspect-ratio + SVG com width/height 100%)
+  fazia o `.msg-sender` esticar até a largura da maior bolha da `.msg-body`, e
+  o nome de quem mandou (lado direito) aparecia na esquerda. Agora o troféu tem
+  largura e altura fixas em `em` (span e svg, mais `width`/`height` no SVG) e o
+  `.msg-sender` tem `text-align`/`align-self` do lado certo. Não volte a usar
+  `aspect-ratio` ou tamanho em % nesse ícone.
+- Teste: `~/Developer/pc54-tools/v64/repro.js [webkit|chromium]` (mede se o nome
+  fica colado nas bolhas dos dois lados).

@@ -1,5 +1,13 @@
 [
   {
+    "version": "v64",
+    "date": "2026-12-16",
+    "title": "Troféu não empurra mais o nome",
+    "items": [
+      "Corrigido: no iPhone, o troféu do The Game Awards fazia o nome de quem ganhou ir parar longe das próprias mensagens. Agora o nome fica colado nas bolhas, com o troféu do lado."
+    ]
+  },
+  {
     "version": "v63",
     "date": "2026-12-16",
     "title": "Horas iguais brilhando, troféu do The Game Awards, coração pros dois e quem viu suas fotos",

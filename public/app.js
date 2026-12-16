@@ -1421,7 +1421,7 @@
     return !!name && gaChampions.includes(name.trim().toLowerCase());
   }
   let trophySeq = 0;
-  const trophySvg = (gid) => '<svg viewBox="0 0 12 20" aria-hidden="true" focusable="false">'
+  const trophySvg = (gid) => '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true" focusable="false">'
     + '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">'
     + '<stop offset="0" stop-color="#fff3c4"/><stop offset=".45" stop-color="#f2c14e"/><stop offset="1" stop-color="#a87412"/>'
     + '</linearGradient></defs>'
