@@ -596,3 +596,17 @@ flag.
   `aspect-ratio` ou tamanho em % nesse ícone.
 - Teste: `~/Developer/pc54-tools/v64/repro.js [webkit|chromium]` (mede se o nome
   fica colado nas bolhas dos dois lados).
+
+## v65 (troféu novo, apagar vídeo)
+
+- **Troféu**: `public/trofeu-tga.png` (67x120, fundo transparente, imagem que o
+  Juan mandou). `makeTrophyBadge` põe um `<img src=TROPHY_SRC>`; troque o `?v=`
+  de `TROPHY_SRC` se trocar a imagem. Tamanho fixo em `em` no span e no img
+  (regra da v64: nada de `aspect-ratio` nem %).
+- **Apagar vídeo**: o toque longo em cima de `<video>` é do player, então o
+  menu do vídeo abre pelo `.media-menu-btn` do canto, que agora é "⋯" (era uma
+  setinha de responder e ninguém achava o Apagar ali). A aba Mídia ganhou
+  Apagar no menu do tile (mesma confirmação; o SSE `message-deleted` já tira o
+  tile da grade).
+- Teste: `~/Developer/pc54-tools/v64/video-del.js [webkit|chromium]` e
+  `repro.js` (nome colado nas bolhas + imagem do troféu carregada).

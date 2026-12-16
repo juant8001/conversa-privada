@@ -3748,17 +3748,17 @@ body::before {
    ia parar na esquerda, longe das próprias mensagens. */
 .ga-trophy {
   display: inline-block;
-  width: 0.78em;
-  height: 1.3em;
-  min-width: 8px;
-  min-height: 13px;
+  width: 0.84em;
+  height: 1.5em;
+  min-width: 9px;
+  min-height: 16px;
   margin-left: 0.3em;
-  vertical-align: -0.28em;
+  vertical-align: -0.38em;
   flex: none;
-  overflow: visible;
-  filter: drop-shadow(0 0 3px rgba(242, 193, 78, 0.55));
+  filter: drop-shadow(0 0 3px rgba(190, 210, 235, 0.55));
 }
-.ga-trophy svg { display: block; width: 0.78em; height: 1.3em; min-width: 8px; min-height: 13px; }
+/* v65: imagem com tamanho fixo também (nada em %, ver nota da v64) */
+.ga-trophy img { display: block; width: 0.84em; height: 1.5em; min-width: 9px; min-height: 16px; object-fit: contain; pointer-events: none; -webkit-user-drag: none; }
 .presence-text .ga-trophy { margin-right: 0.1em; }
 
 /* v63: "Fulano viu essa foto 4x" - embaixo da foto e no visualizador */

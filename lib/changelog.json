@@ -1,5 +1,15 @@
 [
   {
+    "version": "v65",
+    "date": "2026-12-16",
+    "title": "Troféu novo e apagar vídeo mais fácil",
+    "items": [
+      "O troféu de quem ganhou o The Game Awards agora é a estatueta prateada de asas.",
+      "Nos vídeos, o botãozinho do canto agora tem três pontinhos: é por ele que se responde, reage, favorita e apaga o vídeo (o toque longo em cima do vídeo fica pro player).",
+      "Na aba Mídia, segurar (ou clicar com o botão direito) numa foto ou vídeo agora também mostra Apagar."
+    ]
+  },
+  {
     "version": "v64",
     "date": "2026-12-16",
     "title": "Troféu não empurra mais o nome",

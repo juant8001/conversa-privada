@@ -722,9 +722,8 @@
     showMenu(id, 'chat', at, messagesEl);
   }
 
-  // Menu de um tile da aba Mídia: Ir para a mensagem e Favoritar. As outras
-  // ações ou não fazem sentido numa grade (Copiar) ou pedem uma confirmação
-  // destrutiva que não combina com o gesto rápido daqui (Apagar).
+  // Menu de um tile da aba Mídia: Ir para a mensagem, Favoritar e (v65)
+  // Apagar - com a mesma confirmação do chat. Copiar não faz sentido aqui.
   function openMediaTileMenu(item, at) {
     if (!item) return;
     if (activeMenuMsgId === item.id) return;
@@ -734,7 +733,7 @@
     msgMenuEditBtn.classList.add('hidden');
     msgMenuCopyBtn.classList.add('hidden');
     msgMenuSelectBtn.classList.add('hidden');
-    msgMenuDelBtn.classList.add('hidden');
+    msgMenuDelBtn.classList.remove('hidden');
     msgMenuReactions.classList.add('hidden');
     msgMenuStarBtn.classList.remove('hidden');
     msgMenuStarLabel.textContent = isStarredByMe(item) ? 'Desfavoritar' : 'Favoritar';
@@ -1420,25 +1419,23 @@
   function isGaChampion(name) {
     return !!name && gaChampions.includes(name.trim().toLowerCase());
   }
-  let trophySeq = 0;
-  const trophySvg = (gid) => '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true" focusable="false">'
-    + '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">'
-    + '<stop offset="0" stop-color="#fff3c4"/><stop offset=".45" stop-color="#f2c14e"/><stop offset="1" stop-color="#a87412"/>'
-    + '</linearGradient></defs>'
-    + '<path fill="url(#' + gid + ')" d="M6 .6l1.25 2.6 2.85.35-2.1 1.95.55 2.8L6 6.9 3.45 8.3 4 5.5 1.9 3.55l2.85-.35z"/>'
-    + '<path fill="url(#' + gid + ')" d="M5.35 8.6h1.3l.55 6.2H4.8z"/>'
-    + '<rect x="3.3" y="14.6" width="5.4" height="1.6" rx=".4" fill="#3a3a44"/>'
-    + '<rect x="2" y="16.1" width="8" height="3.2" rx=".6" fill="#26262e"/>'
-    + '<rect x="2" y="16.1" width="8" height=".55" fill="#f2c14e" opacity=".85"/>'
-    + '</svg>';
+  // v65: a estatueta é a imagem que o Juan mandou (public/trofeu-tga.png,
+  // fundo transparente, 67x120). Troque o ?v= se trocar a imagem.
+  const TROPHY_SRC = 'trofeu-tga.png?v=65';
   function makeTrophyBadge() {
     const b = document.createElement('span');
     b.className = 'ga-trophy';
     b.title = 'Ganhou a aposta do The Game Awards 2026';
     b.setAttribute('role', 'img');
     b.setAttribute('aria-label', 'troféu do The Game Awards');
-    trophySeq += 1;
-    b.innerHTML = trophySvg(`tga-gold-${trophySeq}`);
+    const img = document.createElement('img');
+    img.src = TROPHY_SRC;
+    img.alt = '';
+    img.width = 67;
+    img.height = 120;
+    img.decoding = 'async';
+    img.draggable = false;
+    b.appendChild(img);
     return b;
   }
   // v63: "Fulano viu essa foto 4x". photoViewsCache guarda a última lista
@@ -2024,9 +2021,11 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `media-menu-btn ${variant || ''}`.trim();
-    btn.setAttribute('aria-label', 'Responder, reagir e mais');
-    btn.title = 'Responder, reagir e mais';
-    btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+    // v65: era uma setinha de "responder", e ninguém achava o Apagar ali.
+    // Três pontinhos = "mais opções" (responder, reagir, favoritar, apagar).
+    btn.setAttribute('aria-label', 'Mais opções: responder, reagir, apagar');
+    btn.title = 'Mais opções: responder, reagir, apagar';
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/></svg>';
     btn.addEventListener('pointerdown', (e) => e.stopPropagation());
     btn.addEventListener('click', (e) => {
       e.preventDefault();
