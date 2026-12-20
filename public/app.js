@@ -2098,7 +2098,7 @@
         }
         return;
       }
-      openEphemeralViewer(bubble, data.message, data.remainingMs, data.closesOnEnd);
+      openEphemeralViewer(bubble, data.message);
     } catch (err) {
       toast('Erro de conexão ao abrir a mídia.');
       bubble.classList.remove('is-opening');
@@ -2110,11 +2110,31 @@
   // mediaId na resposta do POST .../view: a mídia abre no #ephemeral-viewer,
   // por cima de tudo, e nunca dentro do balão. O balão só vira "Vendo...".
   // Quem manda sumir de verdade continua sendo o servidor (message-deleted,
-  // que passa por applyDeletedPlaceholder e fecha o visualizador); a contagem
-  // daqui é só a metade visível disso.
+  // que passa por applyDeletedPlaceholder e fecha o visualizador).
+  // Sem prazo desde a v67: foto e vídeo ficam enquanto estiverem abertos e
+  // somem quando a pessoa PARA de ver - fechou (X/Esc), trocou de app ou de
+  // aba, bloqueou a tela, saiu da página. O vídeo pode ser visto de novo até lá.
   let ephemeralView = null; // { id, finish, cleanup } enquanto aberto
 
-  function openEphemeralViewer(bubble, m, remainingMs, closesOnEnd) {
+  // Sem toque, o celular apaga a tela em ~30s, e isso contaria como "parou de
+  // ver". Segura a tela acesa enquanto a mídia está aberta, onde o navegador
+  // deixa. Devolve a função que solta.
+  function keepScreenOn() {
+    let lock = null;
+    let done = false;
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+      navigator.wakeLock.request('screen').then((l) => {
+        if (done) l.release().catch(() => {});
+        else lock = l;
+      }).catch(() => {});
+    }
+    return () => {
+      done = true;
+      if (lock) lock.release().catch(() => {});
+    };
+  }
+
+  function openEphemeralViewer(bubble, m) {
     closeEphemeralViewer();
     bubble.classList.remove('is-interactive', 'is-opening');
     const label = bubble.querySelector('.ephemeral-label');
@@ -2123,7 +2143,6 @@
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
 
     const isVideo = m.type === 'video';
-    const untilEnd = !!closesOnEnd && isVideo;
     const el = document.createElement(isVideo ? 'video' : 'img');
     el.className = 'ephemeral-viewer-media';
     if (isVideo) {
@@ -2138,46 +2157,37 @@
     el.addEventListener(isVideo ? 'loadeddata' : 'load', ready, { once: true });
     el.addEventListener('error', ready, { once: true });
 
-    const total = Math.max(remainingMs || 0, 1000);
-    const endsAt = Date.now() + total;
-    let tick = null;
-    let cap = null;
+    const onHidden = () => { if (document.visibilityState === 'hidden') view.finish(); };
+    const stopWake = keepScreenOn();
+    let beat = null;
     const view = {
       id: m.id,
-      // Terminou de ver (vídeo acabou, tocou no X, Esc): avisa o servidor e
-      // some já, sem esperar o resto da janela.
+      // Parou de ver: avisa o servidor e some já.
       finish() {
         if (ephemeralView !== view) return;
         closeEphemeralViewer();
         finishEphemeralView(m.id);
       },
       cleanup() {
-        clearInterval(tick);
-        clearTimeout(cap);
+        clearInterval(beat);
+        stopWake();
         window.removeEventListener('pagehide', view.finish);
+        document.removeEventListener('visibilitychange', onHidden);
       },
     };
     ephemeralView = view;
-
-    if (untilEnd) {
-      // Vídeo (v54): sem contagem cortando no meio. Fica até terminar, fechar
-      // ou sair da página. remainingMs é só o teto de segurança.
-      ephemeralViewerCount.textContent = 'some ao terminar';
-      el.addEventListener('ended', view.finish);
-      window.addEventListener('pagehide', view.finish);
-      cap = setTimeout(view.finish, total);
-    } else {
-      const paint = () => {
-        const left = Math.ceil((endsAt - Date.now()) / 1000);
-        if (left <= 0) {
-          applyDeletedPlaceholder(m.id, true);
-          return;
-        }
-        ephemeralViewerCount.textContent = `${left}s`;
-      };
-      tick = setInterval(paint, 250);
-      paint();
-    }
+    ephemeralViewerCount.textContent = 'some ao fechar';
+    window.addEventListener('pagehide', view.finish);
+    document.addEventListener('visibilitychange', onHidden);
+    // Sinal de vida pro servidor não achar que o aparelho sumiu. Falha de rede
+    // não fecha nada: o que já carregou continua na tela.
+    beat = setInterval(() => {
+      fetch(api(`/api/messages/${m.id}/view-alive`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requesterName: myName() }),
+      }).catch(() => {});
+    }, 15000);
 
     ephemeralViewer.classList.toggle('is-video', isVideo);
     ephemeralViewer.classList.add('is-loading');

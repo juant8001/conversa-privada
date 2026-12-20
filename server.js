@@ -35,10 +35,12 @@ const HOST = process.env.HOST || '127.0.0.1';
 const ROOM_SLUG = process.env.ROOM_SLUG;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_UPLOAD_MB = parseInt(process.env.MAX_UPLOAD_MB || '300', 10);
-// How long a "visualização única" photo/video stays visible after someone
-// opens it. Configurable only so tests don't have to sleep 10 real
-// seconds - production always gets the real default.
-const EPHEMERAL_TTL_MS = parseInt(process.env.EPHEMERAL_TTL_MS || '10000', 10);
+// Visualização única (v67): não tem mais prazo. A mídia fica enquanto a pessoa
+// estiver com ela aberta e some quando fecha (POST .../view-done). Isto aqui é
+// só a rede de segurança pra quando o aparelho some sem avisar (bateria,
+// travou): sem nenhum sinal de "ainda estou vendo" (view-alive, a cada 15s)
+// por este tempo, o servidor apaga sozinho.
+const EPHEMERAL_STALE_MS = parseInt(process.env.EPHEMERAL_STALE_MS || String(3 * 60 * 1000), 10);
 // Teto pra miniatura enviada pelo cliente. O canvas gera algo entre 20 e
 // 60KB (400px, JPEG q0.72); 512KB é folga suficiente pra qualquer foto
 // esquisita e ainda assim recusa alguém tentando usar o campo "thumb" pra
@@ -224,23 +226,13 @@ function loadStoreByKey(key) {
   return JSON.parse(decryptBuffer(key, blob).toString('utf8'));
 }
 
-// Visualização única de VÍDEO (v54): os 10s (EPHEMERAL_TTL_MS) contados da
-// abertura cortavam qualquer vídeo mais longo no meio - o arquivo sumia do
-// disco e o Safari, que busca o vídeo em pedaços (Range), levava 404 no
-// pedaço seguinte. Agora a janela de um vídeo cobre a duração inteira (com
-// folga pra carregar/pausar), e o cliente avisa quando o vídeo terminou ou
-// foi fechado (POST .../view-done) pra ele sumir na hora. Sem duração
-// conhecida (vídeo antigo, ou o navegador não conseguiu medir), vale um
-// teto fixo - o view-done continua encerrando antes.
-const EPHEMERAL_VIDEO_FALLBACK_MS = parseInt(process.env.EPHEMERAL_VIDEO_FALLBACK_MS || String(30 * 60 * 1000), 10);
-const EPHEMERAL_VIDEO_MAX_MS = 3 * 60 * 60 * 1000;
-function ephemeralWindowMs(msg) {
-  if (msg.type !== 'video') return EPHEMERAL_TTL_MS;
-  const d = Number(msg.duration);
-  if (Number.isFinite(d) && d > 0) {
-    return Math.min(Math.max(EPHEMERAL_TTL_MS, Math.round(d * 1000 * 1.5) + 60000), EPHEMERAL_VIDEO_MAX_MS);
-  }
-  return Math.max(EPHEMERAL_TTL_MS, EPHEMERAL_VIDEO_FALLBACK_MS);
+// Quem está com uma visualização única aberta agora: id da mensagem ->
+// { name, at } do último sinal (v67). Em memória; depois de um restart vale o
+// viewedAt gravado, então uma mídia já aberta expira na próxima leitura.
+const liveViews = new Map();
+function ephemeralRemainingMs(msg) {
+  const live = liveViews.get(msg.id);
+  return EPHEMERAL_STALE_MS - (Date.now() - Math.max(msg.viewedAt || 0, live ? live.at : 0));
 }
 
 // Changelog no chat (v54): ver lib/changelog.js. Roda dentro do
@@ -461,6 +453,7 @@ function releaseMessageMedia(data, msg) {
 }
 
 function expireEphemeralMessage(data, msg) {
+  liveViews.delete(msg.id);
   // Mídia de visualização única nunca chega a ganhar thumbId (ver POST
   // /api/media) nem entra na coleção, mas passar pelo mesmo caminho fecha a
   // porta caso algum fluxo futuro mude isso.
@@ -488,6 +481,12 @@ function scheduleExpiry(sessionKey, msgId, delayMs) {
       const data = JSON.parse(decryptBuffer(sessionKey, blob).toString('utf8'));
       const msg = data.messages.find((m) => m.id === msgId);
       if (!msg || msg.deleted) return; // already handled some other way
+      // Continuou dando sinal de vida enquanto o relógio corria: espera mais.
+      const left = ephemeralRemainingMs(msg);
+      if (left > 0) {
+        scheduleExpiry(sessionKey, msgId, left);
+        return;
+      }
       expireEphemeralMessage(data, msg);
       store.persist(sessionKey, data);
       bus.emit('message-deleted', { id: msg.id, sender: msg.sender, deletedAt: msg.deletedAt, expiredEphemeral: true });
@@ -503,14 +502,14 @@ function scheduleExpiry(sessionKey, msgId, delayMs) {
 // up any ephemeral message whose window quietly finished while nobody had
 // the app open to trigger scheduleExpiry's own timer (most commonly: a
 // server restart wiped the in-memory timer, or the process simply wasn't
-// running for those 10 seconds), and (re)arms a live timer for anything
+// running in the meantime), and (re)arms a live timer for anything
 // still within its window - keyed by pendingExpiry so this never
 // double-schedules on repeated calls.
 function reconcileEphemeral(sessionKey, data) {
   let changed = false;
   for (const msg of data.messages) {
     if (!msg.ephemeral || msg.deleted || !msg.viewedAt) continue;
-    const remaining = (msg.viewWindowMs || EPHEMERAL_TTL_MS) - (Date.now() - msg.viewedAt);
+    const remaining = ephemeralRemainingMs(msg);
     if (remaining <= 0) {
       expireEphemeralMessage(data, msg);
       changed = true;
@@ -1022,8 +1021,7 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
   // upload (mirrors how ephemeral is parsed just below).
   const mediaWidth = parseDimension(req.body && req.body.width);
   const mediaHeight = parseDimension(req.body && req.body.height);
-  // Duração do vídeo (segundos), medida no navegador antes do envio - é o
-  // que dá o tamanho da janela da visualização única (ephemeralWindowMs).
+  // Duração do vídeo (segundos), medida no navegador antes do envio.
   const rawDuration = parseFloat(req.body && req.body.duration);
   const mediaDuration = Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration < 86400
     ? Math.round(rawDuration * 10) / 10 : undefined;
@@ -1123,27 +1121,35 @@ roomRouter.post('/api/messages/:id/view', requireAuth, express.json(), (req, res
     if (sameSender(msg.sender, requesterName)) {
       return res.status(403).json({ error: 'forbidden', message: 'Quem enviou não pode abrir uma mídia de visualização única.' });
     }
+    liveViews.set(msg.id, { name: String(requesterName).trim(), at: Date.now() });
     if (!msg.viewedAt) {
       msg.viewedAt = Date.now();
-      msg.viewWindowMs = ephemeralWindowMs(msg);
       store.persist(req.session.key, data);
-      scheduleExpiry(req.session.key, msg.id, msg.viewWindowMs);
+      scheduleExpiry(req.session.key, msg.id, EPHEMERAL_STALE_MS);
       bus.emit('message-viewed', { id: msg.id, viewedAt: msg.viewedAt });
     }
-    const windowMs = msg.viewWindowMs || EPHEMERAL_TTL_MS;
-    const remainingMs = Math.max(windowMs - (Date.now() - msg.viewedAt), 0);
-    // Vídeo: o cliente não mostra contagem de segundos; ele encerra quando o
-    // vídeo acaba ou é fechado (view-done). remainingMs vira só o teto.
-    res.json({ ok: true, message: msg, remainingMs, closesOnEnd: msg.type === 'video' });
+    // remainingMs/closesOnEnd só existem pra aba ainda aberta com o app.js de
+    // antes da v67, que contava o tempo; o de agora ignora os dois.
+    res.json({ ok: true, message: msg, remainingMs: EPHEMERAL_STALE_MS, closesOnEnd: msg.type === 'video' });
   } catch (e) {
     console.error(e);
     res.status(401).json({ error: 'unauthenticated' });
   }
 });
 
-// Quem abriu a visualização única terminou de ver (o vídeo acabou, fechou,
-// saiu da página): some agora, sem esperar o resto da janela. Só quem
-// recebeu pode encerrar (é a mesma pessoa que pôde abrir).
+// "Ainda estou vendo" (v67), a cada 15s com a visualização única aberta. Só
+// mexe na memória: nada é lido nem gravado na conversa.
+roomRouter.post('/api/messages/:id/view-alive', requireAuth, express.json(), (req, res) => {
+  const live = liveViews.get(req.params.id);
+  if (!live) return res.status(410).json({ error: 'expired' });
+  if (!sameSender(live.name, req.body && req.body.requesterName)) return res.status(403).json({ error: 'forbidden' });
+  live.at = Date.now();
+  res.json({ ok: true });
+});
+
+// Quem abriu a visualização única parou de ver (fechou, trocou de app, saiu
+// da página): some agora. Só quem recebeu pode encerrar (é a mesma pessoa que
+// pôde abrir).
 roomRouter.post('/api/messages/:id/view-done', requireAuth, express.json({ type: ['application/json', 'text/plain'] }), (req, res) => {
   let body = req.body || {};
   if (typeof body === 'string') {
@@ -2956,6 +2962,7 @@ roomRouter.post('/api/clear', requireAuth, (req, res) => {
     }
     for (const handle of pendingExpiry.values()) clearTimeout(handle);
     pendingExpiry.clear();
+    liveViews.clear();
     const preserved = { stickers, prefs: data.prefs || {} };
     // Visto por último e a versão do changelog já anunciada também não são
     // conversa (senão o cartão de novidades voltaria depois de limpar).

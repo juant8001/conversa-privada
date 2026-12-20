@@ -30,7 +30,7 @@ Portuguese too.
   and hit `http://127.0.0.1:4177/c/<slug>`.
 
 Useful env vars: `PORT`, `ROOM_SLUG`, `DATA_DIR`, `MAX_UPLOAD_MB` (default 300),
-`EPHEMERAL_TTL_MS` (default 10000), `COOKIE_INSECURE=1` (drop `Secure` flag so
+`EPHEMERAL_STALE_MS` (default 180000), `COOKIE_INSECURE=1` (drop `Secure` flag so
 cookies work over plain-HTTP localhost).
 
 Optional features, each **off unless its variable is set** (the repo is public,
@@ -92,6 +92,9 @@ exists in memory during the moment someone logs in.
   `location.pathname`.
 
 ### "Visualização única" (view-once media)
+
+**Since v67 there is no time limit** (see the v67 section): where the text
+below talks about a TTL/window, read "until the viewer stops watching".
 
 The most intricate feature — spread across `sanitizeMessage`, the `/view`
 endpoint, `scheduleExpiry`, and `reconcileEphemeral` in `server.js`:
@@ -203,7 +206,7 @@ the entire decrypted file with no Range support and `no-store`:
 - **View-once media never enters any of this**: no thumbnail is stored for it
   (client and server both refuse), `sanitizeMessage` strips `thumbId` alongside
   `mediaId`, `/api/media-list` filters it out in every state, and the retrofit
-  endpoint 403s on it. A thumbnail outliving the 10s window would defeat the
+  endpoint 403s on it. A thumbnail outliving the viewing would defeat the
   whole feature.
 - Deleting a message unlinks **both** blobs. Thumbnails are derived data, so
   they're excluded from the export zip (which only walks `mediaId`).
@@ -623,3 +626,18 @@ flag.
   borrado na aba Mídia. A citação saiu do `renderMessage` pra
   `buildReplyQuote`.
 - Teste: `~/Developer/pc54-tools/v66/ui-test-v66.js [chromium|webkit]`.
+
+## v67 (visualização única sem tempo)
+
+- Foto e vídeo de visualização única ficam **enquanto estiverem abertos** e
+  somem quando a pessoa para de ver: X/Esc, `visibilitychange` hidden (trocou
+  de app/aba, bloqueou) ou `pagehide` → `view.finish()` → `view-done`. O fim
+  do vídeo não encerra mais. Acabaram `EPHEMERAL_TTL_MS`, `viewWindowMs` e a
+  janela por duração.
+- Rede de segurança: com a mídia aberta o cliente manda `POST
+  /api/messages/:id/view-alive` a cada 15s (só memória, `liveViews`); sem sinal
+  por `EPHEMERAL_STALE_MS` (3 min) o servidor apaga. Depois de um restart vale
+  o `viewedAt`.
+- `keepScreenOn()` (Wake Lock) evita que a tela apague sozinha e conte como
+  "parou de ver".
+- Teste: `~/Developer/pc54-tools/v67/ui-test-v67.js [chromium|webkit]`.

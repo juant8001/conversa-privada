@@ -384,7 +384,7 @@ async function main() {
     ROOM_SLUG: SLUG,
     DATA_DIR,
     COOKIE_INSECURE: '1',
-    EPHEMERAL_TTL_MS: '300',
+    EPHEMERAL_STALE_MS: '900',
     ALT_CODE: 'codigo-alternativo',
     HERMES_TRIGGER: 'abre-te-sesamo',
     HERMES_CODE: 'entrada-do-hermes-teste',
@@ -664,9 +664,20 @@ async function main() {
     r = await teo('POST', `/api/messages/${eph.id}/view`, { requesterName: 'Teo' });
     const ephMediaId = r.json.message.mediaId;
     check('destinatário abre', r.res.status === 200 && !!ephMediaId);
-    await new Promise((res) => setTimeout(res, 600));
+    r = await juan('POST', `/api/messages/${eph.id}/view-alive`, { requesterName: 'Juan' });
+    check('quem mandou não segura a mídia aberta', r.res.status === 403);
+    for (let i = 0; i < 5; i++) {
+      await new Promise((res) => setTimeout(res, 400));
+      r = await teo('POST', `/api/messages/${eph.id}/view-alive`, { requesterName: 'teo' });
+    }
+    await teo('GET', '/api/messages');
     r = await teo('GET', `/api/media/${ephMediaId}`, undefined, { raw: true });
-    check('efêmera some depois do prazo', r.res.status === 404);
+    check('efêmera continua enquanto está sendo vista', r.res.status === 200);
+    await new Promise((res) => setTimeout(res, 1300));
+    r = await teo('GET', `/api/media/${ephMediaId}`, undefined, { raw: true });
+    check('efêmera some sozinha se o aparelho sumiu sem avisar', r.res.status === 404);
+    r = await teo('POST', `/api/messages/${eph.id}/view-alive`, { requesterName: 'Teo' });
+    check('…e o sinal de vida depois disso não ressuscita', r.res.status === 410);
 
     console.log('\n# v54: editar mensagem');
     r = await juan('POST', '/api/messages', { sender: 'Juan', text: 'oi tudo bem' });
@@ -733,19 +744,15 @@ async function main() {
     check('duração não vaza antes de abrir', ephV.duration === undefined && !ephV.mediaId);
     r = await teo('POST', `/api/messages/${ephV.id}/view`, { requesterName: 'Teo' });
     const ephVMedia = r.json.message.mediaId;
-    check('vídeo: janela cobre o vídeo inteiro', r.json.closesOnEnd === true && r.json.remainingMs > 120000, r.json.remainingMs);
-    await new Promise((res) => setTimeout(res, 600));
     r = await teo('GET', `/api/media/${ephVMedia}`, undefined, { raw: true, headers: { Range: 'bytes=0-9' } });
-    check('vídeo longo continua tocando depois dos segundos da foto', r.res.status === 206);
+    check('vídeo abre em pedaços (Range)', r.res.status === 206);
     r = await juan('POST', `/api/messages/${ephV.id}/view-done`, { requesterName: 'Juan' });
     check('quem mandou não encerra', r.res.status === 403);
     r = await teo('POST', `/api/messages/${ephV.id}/view-done`, { requesterName: 'Teo' });
     check('terminou de ver: encerra', r.res.status === 200);
     r = await teo('GET', `/api/media/${ephVMedia}`, undefined, { raw: true });
-    check('vídeo some ao terminar', r.res.status === 404);
+    check('vídeo some ao fechar', r.res.status === 404);
     r = await juan('POST', '/api/media', form({ sender: 'Juan', ephemeral: '1', file: { buffer: FAKE_MP4, type: 'video/mp4', name: 'v2.mp4' } }));
-    r = await teo('POST', `/api/messages/${r.json.message.id}/view`, { requesterName: 'Teo' });
-    check('vídeo sem duração: teto longo (fecha pelo view-done)', r.json.remainingMs > 60000);
 
     console.log('\n# v54: changelog no chat');
     writeChangelog(['t2', 't1']);
