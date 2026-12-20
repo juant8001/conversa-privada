@@ -1,5 +1,15 @@
 [
   {
+    "version": "v66",
+    "date": "2026-12-20",
+    "title": "Fotos privê 🥵",
+    "items": [
+      "Segure (ou clique com o botão direito) numa foto ou vídeo e toque em \"Marcar como privê\": na conversa fica só um 🥵 pequenininho, pros dois. Tocar nele abre a mídia em tela cheia.",
+      "O painel das favoritas ganhou a aba \"🥵 Privê\" com todas elas, e na aba Mídia elas aparecem borradas.",
+      "Pra voltar ao normal, é só segurar de novo e tocar em \"Tirar do privê\"."
+    ]
+  },
+  {
     "version": "v65",
     "date": "2026-12-16",
     "title": "Troféu novo e apagar vídeo mais fácil",

@@ -610,3 +610,16 @@ flag.
   tile da grade).
 - Teste: `~/Developer/pc54-tools/v64/video-del.js [webkit|chromium]` e
   `repro.js` (nome colado nas bolhas + imagem do troféu carregada).
+
+## v66 (privê)
+
+- **Privê**: `msg.prive = {by, at}` em foto/vídeo (`canBePrive`, cliente e
+  servidor; nada de visualização única). Vale **pros dois** (a estrela é por
+  pessoa). `POST /api/messages/:id/prive {requesterName, prive}`, `GET
+  /api/prive`, SSE `message-prive`. Marcar também põe `replyTo.prive` nas
+  respostas que citam a mensagem (miniatura vira 🥵). Cliente: balão
+  `.prive-chip` (nada é baixado até abrir), `applyPrive` redesenha só o balão e
+  as citações, aba "🥵 Privê" no `#fav-panel` (`favMode`), tile `.is-prive`
+  borrado na aba Mídia. A citação saiu do `renderMessage` pra
+  `buildReplyQuote`.
+- Teste: `~/Developer/pc54-tools/v66/ui-test-v66.js [chromium|webkit]`.

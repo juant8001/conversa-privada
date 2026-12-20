@@ -902,6 +902,8 @@ function buildReplySnapshot(data, replyToId) {
   }
   const result = { id: original.id, sender: original.sender, snippet };
   if (thumbId) result.thumbId = thumbId;
+  // v66: respondendo a uma privê, a citação mostra 🥵 no lugar da miniatura.
+  if (original.prive && !original.deleted) result.prive = true;
   return result;
 }
 
@@ -1246,6 +1248,7 @@ roomRouter.post('/api/messages/:id/delete', requireAuth, (req, res) => {
     msg.deletedAt = Date.now();
     msg.deletedBy = deletedBy;
     delete msg.starredBy;
+    delete msg.prive;
     delete msg.reactions;
     delete msg.edits;
     delete msg.editedAt;
@@ -1335,6 +1338,56 @@ roomRouter.post('/api/messages/:id/star', requireAuth, express.json(), (req, res
     res.json({ ok: true, starredBy: msg.starredBy || [] });
   } catch (e) {
     console.error(e);
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
+// ===== v66: privê =====
+// Foto ou vídeo marcado como privê fica minimizado na conversa (só um 🥵).
+// Ao contrário das favoritas, vale PROS DOIS: qualquer um marca ou desmarca,
+// e a conversa muda nas duas telas. msg.prive = {by, at}. As respostas que
+// citam a mensagem também trocam a miniatura pelo 🥵 (replyTo.prive).
+function canBePrive(msg) {
+  return !!msg && (msg.type === 'image' || msg.type === 'video') && !msg.deleted && !msg.ephemeral;
+}
+roomRouter.post('/api/messages/:id/prive', requireAuth, express.json(), (req, res) => {
+  const name = String((req.body && req.body.requesterName) || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'invalid' });
+  try {
+    const data = loadWithSessionKey(req);
+    const msg = data.messages.find((m) => m.id === req.params.id);
+    if (!msg) return res.status(404).json({ error: 'not_found' });
+    if (!canBePrive(msg)) return res.status(400).json({ error: 'invalid' });
+    const want = typeof req.body.prive === 'boolean' ? req.body.prive : !msg.prive;
+    if (want !== !!msg.prive) {
+      if (want) msg.prive = { by: name, at: Date.now() };
+      else delete msg.prive;
+      for (const m of data.messages) {
+        if (!m.replyTo || m.replyTo.id !== msg.id) continue;
+        if (want) m.replyTo.prive = true;
+        else delete m.replyTo.prive;
+      }
+      store.persist(req.session.key, data);
+      bus.emit('message-prive', { id: msg.id, prive: msg.prive || null });
+    }
+    res.json({ ok: true, prive: msg.prive || null });
+  } catch (e) {
+    console.error(e);
+    res.status(401).json({ error: 'unauthenticated' });
+  }
+});
+
+// Aba "Privê" do painel de favoritas, da mais nova pra mais antiga.
+roomRouter.get('/api/prive', requireAuth, (req, res) => {
+  try {
+    const data = loadWithSessionKey(req);
+    const items = [];
+    for (let i = data.messages.length - 1; i >= 0 && items.length < 500; i--) {
+      const m = data.messages[i];
+      if (m.prive && canBePrive(m)) items.push(sanitizeMessage(m));
+    }
+    res.json({ items });
+  } catch (e) {
     res.status(401).json({ error: 'unauthenticated' });
   }
 });
@@ -3110,6 +3163,7 @@ roomRouter.get('/api/media-list', requireAuth, (req, res) => {
         // o que esta pessoa já favoritou.
         starredBy: m.starredBy,
         photoViews: m.photoViews,
+        prive: m.prive,
       });
     }
 
@@ -3214,7 +3268,7 @@ roomRouter.get('/api/stream', requireAuth, (req, res) => {
 
   // Eventos que são só "repasse cru" pro cliente: favoritar, mudança na
   // coleção de figurinhas/GIFs e "digitando…".
-  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed', 'game-awards-changed', 'heart-fx', 'message-photo-viewed'].map((name) => {
+  const passthrough = ['message-starred', 'stickers-changed', 'typing', 'message-edited', 'heart-changed', 'game-awards-changed', 'heart-fx', 'message-photo-viewed', 'message-prive'].map((name) => {
     const fn = (payload) => {
       res.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
     };

@@ -127,6 +127,8 @@
   const msgMenuReactions = document.getElementById('msg-menu-reactions');
   const msgMenuStarBtn = document.getElementById('msg-menu-star');
   const msgMenuStarLabel = document.getElementById('msg-menu-star-label');
+  const msgMenuPriveBtn = document.getElementById('msg-menu-prive');
+  const msgMenuPriveLabel = document.getElementById('msg-menu-prive-label');
   const msgMenuStickerBtn = document.getElementById('msg-menu-sticker');
   const msgMenuStickerLabel = document.getElementById('msg-menu-sticker-label');
   const msgMenuRemoveBtn = document.getElementById('msg-menu-remove');
@@ -251,6 +253,7 @@
   function snippetFor(m) {
     if (m.deleted) return `Mensagem apagada por ${m.deletedBy || m.sender}`;
     if (m.type === 'text') return m.text.length > 140 ? `${m.text.slice(0, 140)}...` : m.text;
+    if (m.prive) return m.type === 'video' ? '🥵 Vídeo privê' : '🥵 Foto privê';
     if (isGifMessage(m)) return 'GIF';
     const labels = { image: '📷 Foto', video: '🎥 Vídeo', audio: '🎤 Áudio', file: '📄 Arquivo', sticker: 'Figurinha' };
     return labels[m.type] || 'Arquivo';
@@ -276,7 +279,7 @@
     replyBarSender.style.color = nameColor(m.sender);
     replyBarSnippet.replaceChildren();
     renderRich(replyBarSnippet, replyingTo.snippet, { links: false });
-    const thumbId = replyThumbId(m);
+    const thumbId = m.prive ? undefined : replyThumbId(m);
     if (thumbId) {
       replyBarThumb.src = api(`/api/media/${thumbId}`);
       replyBarThumb.classList.remove('hidden');
@@ -706,6 +709,7 @@
     // pode ganhar um atalho permanente - o servidor recusa também).
     msgMenuStarBtn.classList.toggle('hidden', !!m.ephemeral);
     msgMenuStarLabel.textContent = isStarredByMe(m) ? 'Desfavoritar' : 'Favoritar';
+    showPriveItem(m);
 
     // Guardar na coleção: foto vira figurinha, GIF vai pros GIFs salvos, e
     // figurinha recebida que não está (mais) na coleção pode voltar pra ela.
@@ -737,6 +741,7 @@
     msgMenuReactions.classList.add('hidden');
     msgMenuStarBtn.classList.remove('hidden');
     msgMenuStarLabel.textContent = isStarredByMe(item) ? 'Desfavoritar' : 'Favoritar';
+    showPriveItem(item);
     msgMenuStickerBtn.classList.add('hidden');
     msgMenuRemoveBtn.classList.add('hidden');
 
@@ -755,6 +760,7 @@
     msgMenuDelBtn.classList.add('hidden');
     msgMenuReactions.classList.add('hidden');
     msgMenuStarBtn.classList.add('hidden');
+    msgMenuPriveBtn.classList.add('hidden');
     msgMenuStickerBtn.classList.add('hidden');
     msgMenuRemoveBtn.classList.remove('hidden');
 
@@ -931,6 +937,11 @@
     const id = activeMenuMsgId;
     closeMessageMenu();
     if (id) toggleStar(id);
+  });
+  msgMenuPriveBtn.addEventListener('click', () => {
+    const id = activeMenuMsgId;
+    closeMessageMenu();
+    if (id) togglePrive(id);
   });
   msgMenuStickerBtn.addEventListener('click', () => {
     const m = loadedMessages.find((x) => x.id === activeMenuMsgId);
@@ -1874,7 +1885,9 @@
   const STICKER_BUBBLE_PX = 150; // lado máximo da figurinha na conversa (ver .sticker-img)
 
   function buildBubbleContent(bubble, m) {
-    if (m.type === 'text') {
+    if (isPrive(m)) {
+      buildPriveChip(bubble, m);
+    } else if (m.type === 'text') {
       // Card de preview ACIMA do texto (estilo WhatsApp). Já vem resolvido
       // no histórico (ver /api/messages); um preview ainda em voo chega
       // depois pelo SSE "message-updated" (applyLinkPreview).
@@ -2197,6 +2210,48 @@
   // Foto de visualização única também amplia (v61), no mesmo zoom do lightbox.
   const ephemeralZoom = makeZoomer(ephemeralViewerStage, () => ephemeralViewerStage.querySelector('img.ephemeral-viewer-media'), {});
 
+  // Citação da mensagem respondida (fora do renderMessage desde a v66, pra dar
+  // pra redesenhar só ela quando a original entra ou sai do privê).
+  function buildReplyQuote(m) {
+    const quote = document.createElement('div');
+    quote.className = 'reply-quote';
+    quote.style.borderColor = nameColor(m.replyTo.sender);
+    if (m.replyTo.prive) {
+      quote.appendChild(makePriveThumb());
+    } else if (m.replyTo.thumbId) {
+      const qThumb = document.createElement('img');
+      qThumb.className = 'reply-quote-thumb';
+      qThumb.alt = '';
+      // Diferente do IntersectionObserver da aba Mídia: aqui toda
+      // mensagem carregada renderiza a citação de cara, então o
+      // loading="lazy" nativo evita uma rajada de /api/media num
+      // histórico longo (jumpToMessage, rerenderLoadedMessages).
+      qThumb.loading = 'lazy';
+      qThumb.src = api(`/api/media/${m.replyTo.thumbId}`);
+      // Mídia original apagada depois da resposta -> 404 silencioso,
+      // só some a miniatura.
+      qThumb.addEventListener('error', () => qThumb.remove());
+      quote.appendChild(qThumb);
+    }
+    const qText = document.createElement('div');
+    qText.className = 'reply-quote-text';
+    const qSender = document.createElement('div');
+    qSender.className = 'reply-quote-sender';
+    qSender.style.color = nameColor(m.replyTo.sender);
+    qSender.textContent = m.replyTo.sender;
+    const qSnippet = document.createElement('div');
+    qSnippet.className = 'reply-quote-snippet';
+    renderRich(qSnippet, m.replyTo.snippet, { links: false });
+    qText.appendChild(qSender);
+    qText.appendChild(qSnippet);
+    quote.appendChild(qText);
+    // jumpToMessage e não scrollToMessage: antes, clicar numa citação de
+    // mensagem fora do lote carregado só dava o toast de "nao esta mais
+    // visivel". Com o ?from= no lugar, o salto funciona de verdade.
+    quote.addEventListener('click', () => jumpToMessage(m.replyTo.id));
+    return quote;
+  }
+
   function renderMessage(m, opts) {
     if (renderedIds.has(m.id)) return;
     renderedIds.add(m.id);
@@ -2308,43 +2363,7 @@
       // isso (ver server.js).
       buildEphemeralLockedContent(bubble, m, sameName(m.sender, myName()));
     } else {
-      if (m.replyTo) {
-        const quote = document.createElement('div');
-        quote.className = 'reply-quote';
-        quote.style.borderColor = nameColor(m.replyTo.sender);
-        if (m.replyTo.thumbId) {
-          const qThumb = document.createElement('img');
-          qThumb.className = 'reply-quote-thumb';
-          qThumb.alt = '';
-          // Diferente do IntersectionObserver da aba Mídia: aqui toda
-          // mensagem carregada renderiza a citação de cara, então o
-          // loading="lazy" nativo evita uma rajada de /api/media num
-          // histórico longo (jumpToMessage, rerenderLoadedMessages).
-          qThumb.loading = 'lazy';
-          qThumb.src = api(`/api/media/${m.replyTo.thumbId}`);
-          // Mídia original apagada depois da resposta -> 404 silencioso,
-          // só some a miniatura.
-          qThumb.addEventListener('error', () => qThumb.remove());
-          quote.appendChild(qThumb);
-        }
-        const qText = document.createElement('div');
-        qText.className = 'reply-quote-text';
-        const qSender = document.createElement('div');
-        qSender.className = 'reply-quote-sender';
-        qSender.style.color = nameColor(m.replyTo.sender);
-        qSender.textContent = m.replyTo.sender;
-        const qSnippet = document.createElement('div');
-        qSnippet.className = 'reply-quote-snippet';
-        renderRich(qSnippet, m.replyTo.snippet, { links: false });
-        qText.appendChild(qSender);
-        qText.appendChild(qSnippet);
-        quote.appendChild(qText);
-        // jumpToMessage e não scrollToMessage: antes, clicar numa citação de
-        // mensagem fora do lote carregado só dava o toast de "nao esta mais
-        // visivel". Com o ?from= no lugar, o salto funciona de verdade.
-        quote.addEventListener('click', () => jumpToMessage(m.replyTo.id));
-        bubble.appendChild(quote);
-      }
+      if (m.replyTo) bubble.appendChild(buildReplyQuote(m));
       buildBubbleContent(bubble, m);
     }
     body.appendChild(bubble);
@@ -2786,7 +2805,7 @@
   function buildMediaTile(item) {
     const tile = document.createElement('button');
     tile.type = 'button';
-    tile.className = `media-tile${isStarredByMe(item) ? ' is-starred' : ''}`;
+    tile.className = `media-tile${isStarredByMe(item) ? ' is-starred' : ''}${item.prive ? ' is-prive' : ''}`;
     tile.dataset.id = item.id;
     // O tile é sempre quadrado (aspect-ratio no CSS) e a imagem é cortada
     // com object-fit: cover. Respeitar a proporção de cada mídia deixaria
@@ -3016,7 +3035,7 @@
     const item = {
       id: m.id, type: m.type, mediaId: m.mediaId, thumbId: m.thumbId,
       width: m.width, height: m.height, sender: m.sender, ts: m.ts,
-      filename: m.filename, starredBy: m.starredBy,
+      filename: m.filename, starredBy: m.starredBy, prive: m.prive,
     };
     mediaItems.unshift(item);
 
@@ -3445,6 +3464,10 @@
       const { id, starredBy } = JSON.parse(evt.data);
       patchLoadedMessage(id, { starredBy });
       applyStar(id, starredBy);
+    });
+    es.addEventListener('message-prive', (evt) => {
+      const { id, prive } = JSON.parse(evt.data);
+      applyPrive(id, prive || undefined);
     });
     es.addEventListener('message-photo-viewed', (evt) => {
       const { id, photoViews } = JSON.parse(evt.data);
@@ -6941,6 +6964,11 @@
   const favLoading = document.getElementById('fav-loading');
   const favEmpty = document.getElementById('fav-empty');
   const favCount = document.getElementById('fav-count');
+  const favTitle = document.getElementById('fav-title');
+  const favEmptyText = document.getElementById('fav-empty-text');
+  const favTabStar = document.getElementById('fav-tab-star');
+  const favTabPrive = document.getElementById('fav-tab-prive');
+  let favMode = 'star'; // 'star' (só minhas) | 'prive' (dos dois) - v66
 
   let favItems = [];
   let favStale = true;   // precisa buscar de novo na próxima abertura
@@ -6977,7 +7005,7 @@
     // Mídia ou do painel de favoritas): procura o estado atual nos três.
     const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id);
     const fav = favItems.find((x) => x.id === id);
-    const starred = !(m ? isStarredByMe(m) : !!fav);
+    const starred = !(m || fav ? isStarredByMe(m || fav) : false);
     try {
       const res = await fetch(api(`/api/messages/${id}/star`), {
         method: 'POST',
@@ -7026,7 +7054,9 @@
     const body = document.createElement('div');
     body.className = 'fav-body';
     const thumbId = replyThumbId(m);
-    if (thumbId) {
+    if (m.prive && favMode !== 'prive') {
+      body.appendChild(makePriveThumb());
+    } else if (thumbId) {
       const img = document.createElement('img');
       img.className = 'fav-thumb';
       img.loading = 'lazy';
@@ -7048,6 +7078,13 @@
     const unstar = document.createElement('button');
     unstar.type = 'button';
     unstar.className = 'fav-unstar';
+    if (favMode === 'prive') {
+      unstar.title = 'Tirar do privê';
+      unstar.setAttribute('aria-label', 'Tirar do privê');
+      unstar.textContent = '🥵';
+      item.appendChild(unstar);
+      return item;
+    }
     unstar.title = 'Remover das favoritas';
     unstar.setAttribute('aria-label', 'Remover das favoritas');
     unstar.innerHTML =
@@ -7069,7 +7106,7 @@
     if (!favItems.length) favLoading.classList.remove('hidden');
     favEmpty.classList.add('hidden');
     try {
-      const res = await fetch(api(`/api/starred?name=${encodeURIComponent(myName())}`));
+      const res = await fetch(api(favMode === 'prive' ? '/api/prive' : `/api/starred?name=${encodeURIComponent(myName())}`));
       if (!res.ok) throw new Error('starred failed');
       const data = await res.json();
       if (seq !== favLoadSeq) return; // uma busca mais nova já saiu
@@ -7077,7 +7114,7 @@
       favStale = false;
     } catch (e) {
       if (seq !== favLoadSeq) return;
-      toast('Não foi possível carregar as favoritas.');
+      toast(favMode === 'prive' ? 'Não foi possível carregar as privês.' : 'Não foi possível carregar as favoritas.');
     } finally {
       if (seq === favLoadSeq) {
         favLoading.classList.add('hidden');
@@ -7112,13 +7149,158 @@
     favPanel.classList.add('hidden');
   }
 
+  function setFavMode(mode) {
+    if (favMode === mode) return;
+    favMode = mode;
+    const prive = mode === 'prive';
+    favTabStar.classList.toggle('is-active', !prive);
+    favTabPrive.classList.toggle('is-active', prive);
+    favTabStar.setAttribute('aria-selected', String(!prive));
+    favTabPrive.setAttribute('aria-selected', String(prive));
+    favList.classList.toggle('is-prive', prive);
+    favTitle.textContent = prive ? 'Privê' : 'Favoritas';
+    favEmptyText.replaceChildren(
+      prive ? 'Nenhuma foto privê ainda.' : 'Nenhuma mensagem favorita ainda.',
+      document.createElement('br'),
+      prive ? 'Segure uma foto ou vídeo e toque em “Marcar como privê”.' : 'Segure uma mensagem e toque em “Favoritar”.',
+    );
+    resetFavPanel();
+  }
+  favTabStar.addEventListener('click', () => setFavMode('star'));
+  favTabPrive.addEventListener('click', () => setFavMode('prive'));
+
+  // =====================================================================
+  // Privê (v66)
+  //
+  // Foto ou vídeo marcado fica minimizado na conversa: o balão vira só um 🥵
+  // com a hora, e nada é baixado até alguém abrir. Diferente da estrela, vale
+  // pros dois: qualquer um marca ou desmarca e as duas telas mudam.
+  // =====================================================================
+  function canBePrive(m) {
+    return !!m && (m.type === 'image' || m.type === 'video') && !m.deleted && !m.ephemeral;
+  }
+  function isPrive(m) {
+    return canBePrive(m) && !!m.prive;
+  }
+  function showPriveItem(m) {
+    msgMenuPriveBtn.classList.toggle('hidden', !canBePrive(m));
+    msgMenuPriveLabel.textContent = m.prive ? 'Tirar do privê' : 'Marcar como privê';
+  }
+  function makePriveThumb() {
+    const el = document.createElement('span');
+    el.className = 'prive-thumb';
+    el.textContent = '🥵';
+    return el;
+  }
+
+  function openPrive(m) {
+    if (!m || !m.mediaId) return;
+    openLightbox(m.type === 'video' ? 'video' : 'image', api(`/api/media/${m.mediaId}`),
+      isCountablePhotoMsg(m) ? { id: m.id, sender: m.sender } : null);
+  }
+
+  function buildPriveChip(bubble, m) {
+    bubble.classList.add('prive-chip');
+    bubble.tabIndex = 0;
+    bubble.setAttribute('role', 'button');
+    bubble.setAttribute('aria-label', `${m.type === 'video' ? 'Vídeo' : 'Foto'} privê, toque pra abrir`);
+    const emoji = document.createElement('span');
+    emoji.className = 'prive-emoji';
+    emoji.textContent = '🥵';
+    bubble.appendChild(emoji);
+    if (m.type === 'video') {
+      const kind = document.createElement('span');
+      kind.className = 'prive-kind';
+      kind.innerHTML = VIDEO_BADGE_SVG;
+      bubble.appendChild(kind);
+    }
+    bubble.appendChild(makeTimeEl(m.ts));
+    // onclick/onkeydown (e não addEventListener): o mesmo balão é reaproveitado
+    // quando a pessoa marca e desmarca, e assim nunca fica ouvinte sobrando.
+    bubble.onclick = (e) => { if (!e.target.closest('.reply-quote')) openPrive(m); };
+    bubble.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      openPrive(m);
+    };
+  }
+
+  // Marcou ou desmarcou (SSE "message-prive"): redesenha só o que muda, sem
+  // recarregar a mídia do resto da conversa nem tirar a leitura do lugar.
+  function applyPrive(id, prive) {
+    patchLoadedMessage(id, { prive });
+    if (activeMenuMsgId === id) closeMessageMenu();
+    const nearBottom = isNearBottom();
+    const anchor = firstVisibleRow();
+    const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+
+    const m = loadedMessages.find((x) => x.id === id);
+    const bubble = messagesEl.querySelector(`.msg-row[data-id="${id}"] .bubble`);
+    if (m && !m.deleted && bubble) {
+      bubble.className = 'bubble';
+      bubble.onclick = null;
+      bubble.onkeydown = null;
+      bubble.removeAttribute('tabindex');
+      bubble.removeAttribute('role');
+      bubble.removeAttribute('aria-label');
+      bubble.replaceChildren();
+      if (m.replyTo) bubble.appendChild(buildReplyQuote(m));
+      buildBubbleContent(bubble, m);
+    }
+    for (const r of loadedMessages) {
+      if (!r.replyTo || r.replyTo.id !== id) continue;
+      r.replyTo.prive = prive ? true : undefined;
+      const old = messagesEl.querySelector(`.msg-row[data-id="${r.id}"] .reply-quote`);
+      if (old) old.replaceWith(buildReplyQuote(r));
+    }
+    if (nearBottom) scrollToBottomWhenReady();
+    else if (anchor) messagesEl.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+    if (replyingTo && replyingTo.id === id && m) setReplyingTo(m);
+
+    const mediaItem = mediaItems.find((it) => it.id === id);
+    if (mediaItem) mediaItem.prive = prive;
+    const tile = mediaGrid.querySelector(`.media-tile[data-id="${id}"]`);
+    if (tile) tile.classList.toggle('is-prive', !!prive);
+    favStale = true;
+    if (isFavPanelOpen()) loadFavs();
+  }
+
+  async function togglePrive(id) {
+    if (!myName()) {
+      focusNameInput();
+      return;
+    }
+    const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id) || favItems.find((x) => x.id === id);
+    const prive = !(m && m.prive);
+    try {
+      const res = await fetch(api(`/api/messages/${id}/prive`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requesterName: myName(), prive }),
+      });
+      if (!res.ok) {
+        toast('Não foi possível mudar essa mídia.');
+        return;
+      }
+      toast(prive ? 'Agora é privê 🥵' : 'Saiu do privê.');
+    } catch (e) {
+      toast('Erro de conexão.');
+    }
+  }
+
   favBtn.addEventListener('click', openFavPanel);
   favBack.addEventListener('click', closeFavPanel);
   favList.addEventListener('click', (e) => {
     const item = e.target.closest('.fav-item');
     if (!item) return;
     if (e.target.closest('.fav-unstar')) {
-      toggleStar(item.dataset.id);
+      if (favMode === 'prive') togglePrive(item.dataset.id);
+      else toggleStar(item.dataset.id);
+      return;
+    }
+    // Na aba Privê, tocar na miniatura abre a mídia ali mesmo.
+    if (favMode === 'prive' && e.target.closest('.fav-thumb')) {
+      openPrive(favItems.find((x) => x.id === item.dataset.id));
       return;
     }
     closeFavPanel();

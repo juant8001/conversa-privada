@@ -530,6 +530,38 @@ async function main() {
     r = await juan('GET', '/api/media-list');
     check('aba Mídia informa o que está favoritado', r.json.items.find((it) => it.id === photo.id).starredBy[0] === 'Juan');
     await juan('POST', `/api/messages/${photo.id}/star`, { requesterName: 'Juan', starred: false });
+    // ---- privê (v66) ----
+    r = await teo('POST', '/api/messages', { sender: 'Teo', text: 'que foto', replyToId: photo.id });
+    const priveReply = r.json.message;
+    check('resposta a foto normal leva miniatura e não é privê', !!priveReply.replyTo.thumbId && !priveReply.replyTo.prive);
+    r = await teo('POST', `/api/messages/${photo.id}/prive`, { requesterName: 'Teo', prive: true });
+    check('quem recebeu também marca como privê', r.res.status === 200 && r.json.prive.by === 'Teo');
+    r = await juan('GET', '/api/messages');
+    check('privê vale pros dois', !!r.json.messages.find((m) => m.id === photo.id).prive);
+    check('…e a citação antiga vira 🥵', r.json.messages.find((m) => m.id === priveReply.id).replyTo.prive === true);
+    r = await juan('GET', '/api/prive');
+    check('aba Privê lista a foto', r.json.items.length === 1 && r.json.items[0].id === photo.id);
+    r = await juan('GET', '/api/media-list');
+    check('aba Mídia informa o que é privê', !!r.json.items.find((it) => it.id === photo.id).prive);
+    r = await juan('POST', '/api/messages', { sender: 'Juan', text: 'resposta nova', replyToId: photo.id });
+    check('resposta nova a uma privê já nasce com 🥵', r.json.message.replyTo.prive === true);
+    r = await juan('POST', `/api/messages/${photo.id}/prive`, { requesterName: 'Juan', prive: false });
+    check('tira do privê', r.res.status === 200 && r.json.prive === null);
+    r = await juan('GET', '/api/messages');
+    check('…e as citações voltam ao normal', r.json.messages.every((m) => !m.prive && !(m.replyTo && m.replyTo.prive)));
+    r = await juan('POST', `/api/messages/${m1.id}/prive`, { requesterName: 'Juan' });
+    check('texto não vira privê', r.res.status === 400);
+    r = await juan('POST', `/api/messages/${photo.id}/prive`, {});
+    check('privê sem nome = 400', r.res.status === 400);
+    r = await juan('POST', '/api/media', form({ sender: 'Juan', ephemeral: '1', file: { buffer: PNG, type: 'image/png', name: 'v1.png' } }));
+    r = await juan('POST', `/api/messages/${r.json.message.id}/prive`, { requesterName: 'Juan' });
+    check('visualização única não vira privê', r.res.status === 400);
+    r = await juan('POST', '/api/media', form({ sender: 'Juan', file: { buffer: PNG, type: 'image/png', name: 'p2.png' } }));
+    const priveDel = r.json.message;
+    await juan('POST', `/api/messages/${priveDel.id}/prive`, { requesterName: 'Juan', prive: true });
+    await juan('POST', `/api/messages/${priveDel.id}/delete`, { requesterName: 'Juan' });
+    r = await juan('GET', '/api/prive');
+    check('apagar tira da aba Privê', r.json.items.length === 0);
     r = await juan('GET', `/api/media/${photo.mediaId}`, undefined, { raw: true, headers: { Range: 'bytes=0-1' } });
     check('Range continua funcionando', r.res.status === 206 && r.buf.length === 2);
     r = await juan('POST', '/api/media', form({ sender: 'Juan', file: { buffer: Buffer.from('<script>alert(1)</script>'), type: 'text/html', name: 'x.html' } }));
@@ -1137,7 +1169,7 @@ async function main() {
     r = await guest('GET', '/api/me');
     check('…sem autenticar no chat', r.json.authenticated === false && r.json.hermes === true);
     for (const [method, route] of [['GET', '/api/messages'], ['GET', '/api/boot?name=x'], ['GET', '/api/stickers'],
-      ['GET', '/api/starred?name=x'], ['GET', '/api/media-list'], ['GET', '/api/export'], ['GET', '/api/stream'],
+      ['GET', '/api/starred?name=x'], ['GET', '/api/media-list'], ['GET', '/api/prive'], ['GET', '/api/export'], ['GET', '/api/stream'],
       ['GET', '/api/gifs/search?q=a'], ['POST', '/api/typing'], ['POST', '/api/clear'], ['POST', '/api/messages'],
       ['POST', '/api/stickers/from-link'], ['POST', '/api/stickers/convert'], ['POST', '/api/stickers/import-whatsapp'],
       ['GET', '/api/whatsapp/status?name=x'], ['GET', '/api/vault/status?name=Juan'], ['POST', '/api/vault/unlock'], ['GET', '/api/vault/items?name=Juan'], ['POST', '/api/whatsapp/link'], ['POST', '/api/whatsapp/verify'], ['POST', '/api/whatsapp/unlink'],
