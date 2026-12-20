@@ -641,3 +641,14 @@ flag.
 - `keepScreenOn()` (Wake Lock) evita que a tela apague sozinha e conte como
   "parou de ver".
 - Teste: `~/Developer/pc54-tools/v67/ui-test-v67.js [chromium|webkit]`.
+
+## v68 (álbum Privê)
+
+- A aba Mídia tem dois álbuns (`mediaAlbum`): "Fotos e vídeos" (`#media-grid`,
+  onde os tiles `.is-prive` ficam no DOM mas escondidos pelo CSS) e "🥵 Privê"
+  (`#prive-grid`, nítido, de `/api/prive`). Abrir a Mídia sempre começa no
+  geral. `renderPriveGrid` reaproveita os tiles; `touchPriveAlbum` marca pra
+  recarregar; `tidyMediaMonths` esconde cabeçalho de mês sem nada visível.
+- Substitui a aba Privê das favoritas e o tile borrado da v66 (`favMode` saiu).
+- Só front-end: publicar não reinicia o servidor.
+- Teste: `~/Developer/pc54-tools/v68/ui-test-v68.js [chromium|webkit]`.

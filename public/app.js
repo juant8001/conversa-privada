@@ -79,6 +79,7 @@
   const mediaBack = document.getElementById('media-back');
   const mediaScroll = document.getElementById('media-scroll');
   const mediaGrid = document.getElementById('media-grid');
+  const priveGrid = document.getElementById('prive-grid');
   const mediaSentinel = document.getElementById('media-sentinel');
   const mediaLoading = document.getElementById('media-loading');
   const mediaEmpty = document.getElementById('media-empty');
@@ -1084,6 +1085,10 @@
     const tile = e.target.closest('.media-tile');
     return tile ? { el: tile, id: tile.dataset.id } : null;
   }, (id, at) => openMediaTileMenu(mediaItems.find((it) => it.id === id), at));
+  attachMenuGestures(priveGrid, mediaScroll, (e) => {
+    const tile = e.target.closest('.media-tile');
+    return tile ? { el: tile, id: tile.dataset.id } : null;
+  }, (id, at) => openMediaTileMenu(priveItems.find((it) => it.id === id), at));
 
   // Secret "você me ama?" counter. Typing (and sending) a variant of that
   // question doesn't post a real message - it's intercepted client-side
@@ -2935,19 +2940,136 @@
       frag.appendChild(buildMediaTile(item));
     }
     mediaGrid.appendChild(frag);
+    tidyMediaMonths();
   }
 
+  // Mês em que tudo virou privê: some o cabeçalho junto (os tiles continuam na
+  // grade, só escondidos pelo CSS, pra voltar pro lugar certo se desmarcar).
+  function tidyMediaMonths() {
+    let head = null;
+    let any = false;
+    const close = () => { if (head) head.classList.toggle('hidden', !any); };
+    for (const el of mediaGrid.children) {
+      if (el.classList.contains('media-month')) {
+        close();
+        head = el;
+        any = false;
+      } else if (!el.classList.contains('is-prive')) any = true;
+    }
+    close();
+  }
+
+  // ---- álbum Privê (v68) ----
+  //
+  // As privê saem da grade geral e moram aqui, nítidas. A lista vem inteira de
+  // /api/prive (só metadados); os tiles já montados são reaproveitados, senão
+  // cada mudança rebaixaria todas as miniaturas (/api/media é no-store).
+  const mediaTabAll = document.getElementById('media-tab-all');
+  const mediaTabPrive = document.getElementById('media-tab-prive');
+  const mediaEmptyText = document.getElementById('media-empty-text');
+  let mediaAlbum = 'all';      // 'all' | 'prive'
+  let priveItems = [];
+  let priveStale = true;       // precisa buscar de novo na próxima abertura
+  let priveLoadSeq = 0;
+  let priveLoaded = false;
+
+  function renderPriveGrid() {
+    const tiles = new Map([...priveGrid.querySelectorAll('.media-tile')].map((t) => [t.dataset.id, t]));
+    const frag = document.createDocumentFragment();
+    let last = null;
+    for (const item of priveItems) {
+      const key = monthKeyOf(item.ts);
+      if (key !== last) {
+        last = key;
+        const head = document.createElement('div');
+        head.className = 'media-month';
+        head.textContent = monthLabelOf(item.ts);
+        frag.appendChild(head);
+      }
+      const tile = tiles.get(item.id) || buildMediaTile(item);
+      tile.classList.toggle('is-starred', isStarredByMe(item));
+      frag.appendChild(tile);
+    }
+    priveGrid.replaceChildren(frag);
+    updateMediaCount();
+  }
+
+  async function loadPriveAlbum() {
+    const seq = ++priveLoadSeq;
+    priveStale = false;
+    if (!priveLoaded) mediaLoading.classList.remove('hidden');
+    updateMediaCount();
+    try {
+      const res = await fetch(api('/api/prive'));
+      if (!res.ok) throw new Error('prive failed');
+      const data = await res.json();
+      if (seq !== priveLoadSeq) return; // uma busca mais nova já saiu
+      priveItems = data.items || [];
+      priveLoaded = true;
+    } catch (e) {
+      if (seq !== priveLoadSeq) return;
+      priveStale = true;
+      toast('Não foi possível carregar o álbum Privê.');
+    }
+    if (mediaAlbum === 'prive') mediaLoading.classList.add('hidden');
+    renderPriveGrid();
+  }
+
+  // Algo mudou no álbum: recarrega se ele está na tela, senão na próxima vez.
+  function touchPriveAlbum() {
+    priveStale = true;
+    if (mediaAlbum === 'prive' && isMediaPanelOpen()) loadPriveAlbum();
+  }
+
+  function resetPriveAlbum() {
+    priveItems = [];
+    priveLoaded = false;
+    priveLoadSeq += 1;
+    priveGrid.replaceChildren();
+    touchPriveAlbum();
+  }
+
+  function setMediaAlbum(album) {
+    if (mediaAlbum === album) return;
+    mediaAlbum = album;
+    const prive = album === 'prive';
+    mediaTabAll.classList.toggle('is-active', !prive);
+    mediaTabPrive.classList.toggle('is-active', prive);
+    mediaTabAll.setAttribute('aria-selected', String(!prive));
+    mediaTabPrive.setAttribute('aria-selected', String(prive));
+    mediaGrid.classList.toggle('hidden', prive);
+    mediaSentinel.classList.toggle('hidden', prive); // senão a grade geral paginaria por trás
+    priveGrid.classList.toggle('hidden', !prive);
+    mediaLoading.classList.toggle('hidden', prive || !mediaLoadingPage);
+    mediaEmptyText.replaceChildren(
+      prive ? 'Nenhuma foto privê ainda.' : 'Nenhuma foto ou vídeo ainda.',
+      document.createElement('br'),
+      prive ? 'Segure uma foto ou vídeo e toque em “Marcar como privê”.' : 'O que vocês mandarem aparece aqui.',
+    );
+    mediaScroll.scrollTop = 0;
+    if (prive && priveStale) loadPriveAlbum();
+    updateMediaCount();
+  }
+  mediaTabAll.addEventListener('click', () => setMediaAlbum('all'));
+  mediaTabPrive.addEventListener('click', () => setMediaAlbum('prive'));
+
   function updateMediaCount() {
-    mediaCount.textContent = mediaItems.length
-      ? `${mediaItems.length}${mediaHasMore ? '+' : ''}`
+    if (mediaAlbum === 'prive') {
+      mediaCount.textContent = priveItems.length ? String(priveItems.length) : '';
+      mediaEmpty.classList.toggle('hidden', priveItems.length > 0 || !priveLoaded);
+      return;
+    }
+    const shown = mediaItems.filter((it) => !it.prive).length;
+    mediaCount.textContent = shown
+      ? `${shown}${mediaHasMore ? '+' : ''}`
       : '';
-    mediaEmpty.classList.toggle('hidden', mediaItems.length > 0 || mediaLoadingPage || !mediaLoadedOnce);
+    mediaEmpty.classList.toggle('hidden', shown > 0 || mediaHasMore || mediaLoadingPage || !mediaLoadedOnce);
   }
 
   async function loadMediaPage() {
     if (mediaLoadingPage || !mediaHasMore) return;
     mediaLoadingPage = true;
-    mediaLoading.classList.remove('hidden');
+    if (mediaAlbum === 'all') mediaLoading.classList.remove('hidden');
     try {
       const qs = `limit=${MEDIA_PAGE_SIZE}${mediaCursor ? `&before=${encodeURIComponent(mediaCursor)}` : ''}`;
       const res = await fetch(api(`/api/media-list?${qs}`));
@@ -2966,13 +3088,13 @@
       mediaLoadedOnce = true;
     } finally {
       mediaLoadingPage = false;
-      mediaLoading.classList.add('hidden');
+      if (mediaAlbum === 'all') mediaLoading.classList.add('hidden');
       updateMediaCount();
     }
     // A primeira página pode não encher a tela (ou pode ter vindo vazia
     // porque o lote só tinha texto): se o sentinela ainda está visível,
     // o observer não dispara de novo sozinho, então puxa a próxima aqui.
-    if (mediaHasMore && !mediaLoadingPage && isMediaPanelOpen()
+    if (mediaHasMore && !mediaLoadingPage && isMediaPanelOpen() && mediaAlbum === 'all'
         && mediaScroll.scrollHeight <= mediaScroll.clientHeight) {
       loadMediaPage();
     }
@@ -2987,6 +3109,7 @@
     mediaLoadedOnce = false;
     mediaLastMonthKey = null;
     thumbBackfillQueue.length = 0;
+    resetPriveAlbum();
     updateMediaCount();
     // Se a aba estava aberta na hora (conversa limpa pela outra pessoa),
     // recarrega na hora - senão ficaria uma grade vazia sem nem o aviso de
@@ -2995,6 +3118,7 @@
   }
 
   function openMediaPanel() {
+    setMediaAlbum('all'); // o álbum Privê só aparece quando alguém toca nele
     mediaPanel.classList.remove('hidden');
     ensureMediaPageObserver();
     // A grade fica montada entre aberturas de propósito: /api/media
@@ -3065,10 +3189,16 @@
     } else {
       firstHead.after(tile);
     }
+    tidyMediaMonths();
     updateMediaCount();
   }
 
   function removeMediaItem(id) {
+    if (priveItems.some((it) => it.id === id)) {
+      if (activeMenuMsgId === id) closeMessageMenu();
+      priveItems = priveItems.filter((it) => it.id !== id);
+      renderPriveGrid();
+    }
     const i = mediaItems.findIndex((it) => it.id === id);
     if (i === -1) return;
     // Menu aberto em cima do tile que a outra pessoa acabou de apagar: fecha
@@ -3077,6 +3207,7 @@
     mediaItems.splice(i, 1);
     const tile = mediaGrid.querySelector(`.media-tile[data-id="${id}"]`);
     if (tile) tile.remove();
+    tidyMediaMonths();
     updateMediaCount();
   }
 
@@ -6974,11 +7105,6 @@
   const favLoading = document.getElementById('fav-loading');
   const favEmpty = document.getElementById('fav-empty');
   const favCount = document.getElementById('fav-count');
-  const favTitle = document.getElementById('fav-title');
-  const favEmptyText = document.getElementById('fav-empty-text');
-  const favTabStar = document.getElementById('fav-tab-star');
-  const favTabPrive = document.getElementById('fav-tab-prive');
-  let favMode = 'star'; // 'star' (só minhas) | 'prive' (dos dois) - v66
 
   let favItems = [];
   let favStale = true;   // precisa buscar de novo na próxima abertura
@@ -7002,6 +7128,11 @@
     if (mediaItem) mediaItem.starredBy = starredBy;
     const tile = mediaGrid.querySelector(`.media-tile[data-id="${id}"]`);
     if (tile) tile.classList.toggle('is-starred', mine);
+    const priveItem = priveItems.find((it) => it.id === id);
+    if (priveItem) {
+      priveItem.starredBy = starredBy;
+      renderPriveGrid();
+    }
     favStale = true;
     if (isFavPanelOpen()) loadFavs();
   }
@@ -7013,7 +7144,7 @@
     }
     // A mensagem pode não estar no lote carregado do chat (vinda da aba
     // Mídia ou do painel de favoritas): procura o estado atual nos três.
-    const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id);
+    const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id) || priveItems.find((x) => x.id === id);
     const fav = favItems.find((x) => x.id === id);
     const starred = !(m || fav ? isStarredByMe(m || fav) : false);
     try {
@@ -7064,7 +7195,7 @@
     const body = document.createElement('div');
     body.className = 'fav-body';
     const thumbId = replyThumbId(m);
-    if (m.prive && favMode !== 'prive') {
+    if (m.prive) {
       body.appendChild(makePriveThumb());
     } else if (thumbId) {
       const img = document.createElement('img');
@@ -7088,13 +7219,6 @@
     const unstar = document.createElement('button');
     unstar.type = 'button';
     unstar.className = 'fav-unstar';
-    if (favMode === 'prive') {
-      unstar.title = 'Tirar do privê';
-      unstar.setAttribute('aria-label', 'Tirar do privê');
-      unstar.textContent = '🥵';
-      item.appendChild(unstar);
-      return item;
-    }
     unstar.title = 'Remover das favoritas';
     unstar.setAttribute('aria-label', 'Remover das favoritas');
     unstar.innerHTML =
@@ -7116,7 +7240,7 @@
     if (!favItems.length) favLoading.classList.remove('hidden');
     favEmpty.classList.add('hidden');
     try {
-      const res = await fetch(api(favMode === 'prive' ? '/api/prive' : `/api/starred?name=${encodeURIComponent(myName())}`));
+      const res = await fetch(api(`/api/starred?name=${encodeURIComponent(myName())}`));
       if (!res.ok) throw new Error('starred failed');
       const data = await res.json();
       if (seq !== favLoadSeq) return; // uma busca mais nova já saiu
@@ -7124,7 +7248,7 @@
       favStale = false;
     } catch (e) {
       if (seq !== favLoadSeq) return;
-      toast(favMode === 'prive' ? 'Não foi possível carregar as privês.' : 'Não foi possível carregar as favoritas.');
+      toast('Não foi possível carregar as favoritas.');
     } finally {
       if (seq === favLoadSeq) {
         favLoading.classList.add('hidden');
@@ -7158,26 +7282,6 @@
   function closeFavPanel() {
     favPanel.classList.add('hidden');
   }
-
-  function setFavMode(mode) {
-    if (favMode === mode) return;
-    favMode = mode;
-    const prive = mode === 'prive';
-    favTabStar.classList.toggle('is-active', !prive);
-    favTabPrive.classList.toggle('is-active', prive);
-    favTabStar.setAttribute('aria-selected', String(!prive));
-    favTabPrive.setAttribute('aria-selected', String(prive));
-    favList.classList.toggle('is-prive', prive);
-    favTitle.textContent = prive ? 'Privê' : 'Favoritas';
-    favEmptyText.replaceChildren(
-      prive ? 'Nenhuma foto privê ainda.' : 'Nenhuma mensagem favorita ainda.',
-      document.createElement('br'),
-      prive ? 'Segure uma foto ou vídeo e toque em “Marcar como privê”.' : 'Segure uma mensagem e toque em “Favoritar”.',
-    );
-    resetFavPanel();
-  }
-  favTabStar.addEventListener('click', () => setFavMode('star'));
-  favTabPrive.addEventListener('click', () => setFavMode('prive'));
 
   // =====================================================================
   // Privê (v66)
@@ -7271,6 +7375,9 @@
     if (mediaItem) mediaItem.prive = prive;
     const tile = mediaGrid.querySelector(`.media-tile[data-id="${id}"]`);
     if (tile) tile.classList.toggle('is-prive', !!prive);
+    tidyMediaMonths();
+    touchPriveAlbum();
+    updateMediaCount();
     favStale = true;
     if (isFavPanelOpen()) loadFavs();
   }
@@ -7280,7 +7387,7 @@
       focusNameInput();
       return;
     }
-    const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id) || favItems.find((x) => x.id === id);
+    const m = loadedMessages.find((x) => x.id === id) || mediaItems.find((x) => x.id === id) || priveItems.find((x) => x.id === id) || favItems.find((x) => x.id === id);
     const prive = !(m && m.prive);
     try {
       const res = await fetch(api(`/api/messages/${id}/prive`), {
@@ -7304,13 +7411,7 @@
     const item = e.target.closest('.fav-item');
     if (!item) return;
     if (e.target.closest('.fav-unstar')) {
-      if (favMode === 'prive') togglePrive(item.dataset.id);
-      else toggleStar(item.dataset.id);
-      return;
-    }
-    // Na aba Privê, tocar na miniatura abre a mídia ali mesmo.
-    if (favMode === 'prive' && e.target.closest('.fav-thumb')) {
-      openPrive(favItems.find((x) => x.id === item.dataset.id));
+      toggleStar(item.dataset.id);
       return;
     }
     closeFavPanel();

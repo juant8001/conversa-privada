@@ -1,5 +1,15 @@
 [
   {
+    "version": "v68",
+    "date": "2026-12-20",
+    "title": "Álbum Privê 🥵",
+    "items": [
+      "As fotos e vídeos privê agora têm um álbum só delas: abra a aba Mídia e toque em \"🥵 Privê\". Lá tudo aparece nítido, sem borrão.",
+      "Elas não aparecem mais misturadas em \"Fotos e vídeos\". Na conversa continuam minimizadas com o 🥵.",
+      "O álbum substitui a aba Privê que ficava nas favoritas."
+    ]
+  },
+  {
     "version": "v67",
     "date": "2026-12-20",
     "title": "Visualização única sem tempo",
