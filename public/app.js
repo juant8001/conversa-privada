@@ -469,8 +469,15 @@
       body: JSON.stringify({ cid: PRESENCE_CID, name, state, device: DEVICE_LABEL }),
       keepalive: true,
     })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (d && d.presence) applyPresence(d.presence); })
+      .then((r) => {
+        if (r.status === 401) sessionGone();
+        return r.ok ? r.json() : null;
+      })
+      .then((d) => {
+        if (d && d.presence) applyPresence(d.presence);
+        // Existe mensagem que esta tela não tem: a conexão ao vivo perdeu algo.
+        if (d && d.lastId && !renderedIds.has(d.lastId)) syncMessages();
+      })
       .catch(() => {});
   }
 
@@ -503,6 +510,7 @@
     presenceTimer = setInterval(() => {
       if (document.visibilityState === 'visible' && Date.now() - lastBeatAt >= PRESENCE_BEAT_MS) beatPresence();
       else checkPresenceChange();
+      checkStreamAlive();
     }, 5000);
     beatPresence();
   }
@@ -632,7 +640,7 @@
   }, 30000);
 
   function updateEmptyState() {
-    const isEmpty = renderedIds.size === 0;
+    const isEmpty = renderedIds.size === 0 && !outbox.length;
     emptyState.classList.toggle('hidden', !isEmpty || !loadingState.classList.contains('hidden'));
   }
 
@@ -1350,6 +1358,47 @@
 
   let renderedIds = new Set();
   let es = null;
+
+  // ---- nada se perde (v69) ----
+  // streamSeenAt: último sinal de vida da conexão ao vivo (o servidor manda um
+  // "ping" a cada 15s). streamSeq: conta os eventos de mensagem recebidos, pra
+  // syncMessages saber se a resposta dele já nasceu velha.
+  const STREAM_STALE_MS = 40000;
+  const SYNC_LIMIT = 100;
+  let streamSeenAt = 0;
+  let streamSeq = 0;
+  let streamFails = 0;
+  let streamRetryTimer = null;
+  let syncJob = null;
+  let syncAgain = false;
+  let initialLoading = false;
+  let sessionCheck = null;
+
+  // Mensagens escritas que o servidor ainda não confirmou. Ficam na tela até a
+  // confirmação e em sessionStorage (só as pendentes, só nesta aba), pra
+  // sobreviver a um reload.
+  const OUTBOX_KEY = 'private-chat:outbox';
+  let outbox = (() => {
+    try {
+      const list = JSON.parse(sessionStorage.getItem(OUTBOX_KEY) || '[]');
+      return (Array.isArray(list) ? list : [])
+        .filter((i) => i && i.cid && i.text && i.sender)
+        .map((i) => ({ ...i, state: 'sending', tries: 0 }));
+    } catch (e) {
+      return [];
+    }
+  })();
+  let outboxBusy = false;
+  let outboxWake = null;
+  const outboxEl = document.createElement('div');
+  outboxEl.id = 'outbox';
+  outboxEl.className = 'outbox';
+  messagesEl.appendChild(outboxEl);
+  let failedUploads = [];
+  const uploadFailedEl = document.createElement('div');
+  uploadFailedEl.id = 'upload-failed';
+  uploadFailedEl.className = 'upload-failed hidden';
+  composer.before(uploadFailedEl);
 
   // Paginação "mais recentes primeiro": na abertura só as PAGE_SIZE mensagens
   // mais novas descem do servidor; lotes anteriores são buscados conforme a
@@ -3426,11 +3475,13 @@
   window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 60));
 
   async function loadMessages() {
+    initialLoading = true;
     messagesReady = false;
     loadingState.classList.remove('hidden');
     emptyState.classList.add('hidden');
     try {
       const res = await fetch(api(`/api/messages?limit=${PAGE_SIZE}`));
+      if (res.status === 401) sessionGone();
       if (!res.ok) return;
       const { messages, hasMore } = await res.json();
       resetMessagesView();
@@ -3442,6 +3493,7 @@
       // Libera a paginação por scroll só depois que o layout inicial assentou.
       requestAnimationFrame(() => requestAnimationFrame(() => { messagesReady = true; }));
     } finally {
+      initialLoading = false;
       loadingState.classList.add('hidden');
       updateEmptyState();
     }
@@ -3563,18 +3615,36 @@
     if (m) Object.assign(m, patch);
   }
 
-  function connectStream() {
+  // reconnect: refaz só a conexão, sem repetir o aviso de "já está online"
+  // nem contar como a pessoa ter mexido na tela.
+  function connectStream(reconnect) {
     if (es) es.close();
-    announcedPresenceOnEntry = false;
+    clearTimeout(streamRetryTimer);
+    if (!reconnect) announcedPresenceOnEntry = false;
     const presenceQs = `cid=${PRESENCE_CID}&device=${encodeURIComponent(DEVICE_LABEL)}&state=${currentPresenceState()}`;
-    es = new EventSource(api(`/api/stream?name=${encodeURIComponent(presenceName())}&${presenceQs}`));
-    startPresence();
-    // Reconectou (rede caiu, celular acordou): manda o estado de agora.
-    es.addEventListener('open', () => beatPresence());
+    const src = new EventSource(api(`/api/stream?name=${encodeURIComponent(presenceName())}&${presenceQs}`));
+    es = src;
+    streamSeenAt = Date.now();
+    const on = (name, fn) => src.addEventListener(name, (evt) => {
+      if (es !== src) return;
+      streamSeenAt = Date.now();
+      if (name.startsWith('message') || name === 'cleared') streamSeq += 1;
+      fn(evt);
+    });
+    if (!presenceActive) startPresence();
+    // (Re)conectou: manda o estado de agora e busca o que passou enquanto a
+    // conexão estava fora - o servidor não repete os eventos perdidos.
+    on('open', () => {
+      streamFails = 0;
+      beatPresence();
+      syncMessages();
+      flushOutbox();
+    });
+    on('ping', () => {});
     // Snapshot sent once, right when this tab connects: who was ALREADY in
     // the room before I joined. This - and only this - is what triggers the
     // entry toast; later joins/leaves just update the header dot silently.
-    es.addEventListener('presence-init', (evt) => {
+    on('presence-init', (evt) => {
       applyPresence(JSON.parse(evt.data));
       const others = presenceOthers(presenceSnap).filter((p) => p.state === 'online');
       if (others.length && !announcedPresenceOnEntry) {
@@ -3582,95 +3652,70 @@
       }
       announcedPresenceOnEntry = true;
     });
-    es.addEventListener('presence', (evt) => {
+    on('presence', (evt) => {
       applyPresence(JSON.parse(evt.data));
     });
-    es.addEventListener('message-edited', (evt) => {
+    on('message-edited', (evt) => {
       const { id, text, editedAt, edits } = JSON.parse(evt.data);
       patchLoadedMessage(id, { text, editedAt, edits, linkPreview: undefined });
       applyEdit(id, text);
       if (editHistoryOpenId === id) renderEditHistory(id);
     });
-    es.addEventListener('message-updated', (evt) => {
+    on('message-updated', (evt) => {
       const { id, linkPreview } = JSON.parse(evt.data);
       patchLoadedMessage(id, { linkPreview });
       applyLinkPreview(id, linkPreview);
     });
-    es.addEventListener('message-reacted', (evt) => {
+    on('message-reacted', (evt) => {
       const { id, reactions } = JSON.parse(evt.data);
       patchLoadedMessage(id, { reactions });
       applyReactions(id, reactions);
     });
-    es.addEventListener('message-starred', (evt) => {
+    on('message-starred', (evt) => {
       const { id, starredBy } = JSON.parse(evt.data);
       patchLoadedMessage(id, { starredBy });
       applyStar(id, starredBy);
     });
-    es.addEventListener('message-prive', (evt) => {
+    on('message-prive', (evt) => {
       const { id, prive } = JSON.parse(evt.data);
       applyPrive(id, prive || undefined);
     });
-    es.addEventListener('message-photo-viewed', (evt) => {
+    on('message-photo-viewed', (evt) => {
       const { id, photoViews } = JSON.parse(evt.data);
       applyPhotoViews(id, photoViews);
     });
     // v63: o outro desenhou o coração - toca aqui também (se a tela estiver
     // aberta; aba escondida não tem quem veja).
-    es.addEventListener('heart-fx', (evt) => {
+    on('heart-fx', (evt) => {
       const d = JSON.parse(evt.data);
       if (!heartEnabled || !d || sameName(d.by, myName()) || document.visibilityState !== 'visible') return;
       playHeartFx();
       toast(`${d.by} desenhou um coração 💗`);
     });
-    es.addEventListener('heart-changed', (evt) => {
+    on('heart-changed', (evt) => {
       try {
         const d = JSON.parse(evt.data);
         if (heartEnabled) applyHeartConfig({ photo: d.photo || null });
       } catch (e) { /* ignora */ }
     });
-    es.addEventListener('stickers-changed', () => {
+    on('stickers-changed', () => {
       refreshLibrary();
     });
-    es.addEventListener('game-awards-changed', () => {
+    on('game-awards-changed', () => {
       loadGameAwards();
     });
-    es.addEventListener('typing', (evt) => {
+    on('typing', (evt) => {
       const { name } = JSON.parse(evt.data);
       if (name && !sameName(name, myName())) showTyping(name);
     });
-    es.addEventListener('message', (evt) => {
-      // Only auto-follow to the new message if the person was already at
-      // (or very near) the bottom — otherwise this would yank them away
-      // from older messages they're in the middle of reading. They still
-      // get the floating button to jump down whenever they want. A message
-      // this person just sent themselves is the exception: sending is a
-      // deliberate action, so always follow it down regardless of where
-      // they were scrolled.
-      const wasNearBottom = isNearBottom();
-      const m = JSON.parse(evt.data);
-      // Reconexão do EventSource pode reentregar a última mensagem: a lista
-      // autoritativa não pode ganhar a mesma mensagem duas vezes.
-      if (renderedIds.has(m.id)) return;
-      loadedMessages.push(m);
-      renderMessage(m, { animate: true });
-      addMediaItemToTop(m);
-      if (!sameName(m.sender, myName())) {
-        hideTyping();
-        noteUnread();
-      }
-      if (wasNearBottom || sameName(m.sender, myName())) {
-        scrollToBottomWhenReady();
-      } else {
-        updateScrollBtn();
-      }
-    });
-    es.addEventListener('cleared', () => {
+    on('message', (evt) => receiveMessage(JSON.parse(evt.data), { animate: true }));
+    on('cleared', () => {
       closeEphemeralViewer();
       resetMessagesView();
       resetMediaPanel();
       resetFavPanel();
     });
-    es.addEventListener('message-deleted', (evt) => {
+    on('message-deleted', (evt) => {
       const { id, expiredEphemeral, deletedBy } = JSON.parse(evt.data);
       patchLoadedMessage(id, {
         deleted: true, deletedBy, expiredEphemeral: !!expiredEphemeral, starredBy: undefined, reactions: undefined,
@@ -3682,17 +3727,449 @@
     // The other person opened a view-once photo/video I sent - just a
     // label update (locked → "Aberto"); the media itself never reaches
     // this client, only whoever actually called .../view gets it.
-    es.addEventListener('message-viewed', (evt) => {
+    on('message-viewed', (evt) => {
       const { id, viewedAt } = JSON.parse(evt.data);
-      patchLoadedMessage(id, { viewedAt: viewedAt || Date.now() });
-      const row = messagesEl.querySelector(`[data-id="${id}"]`);
-      const label = row && row.querySelector('.ephemeral-locked .ephemeral-label');
-      if (label) label.textContent = 'Aberto';
+      applyViewed(id, viewedAt || Date.now());
     });
-    es.onerror = () => {
-      // browser auto-retries; nothing to do
+    // Queda de rede: o navegador tenta de novo sozinho. Resposta de erro (502
+    // do túnel, 401 depois de um reinício): ele DESISTE de vez, e aí é com a
+    // gente - era isso que deixava a conversa parada até recarregar.
+    src.onerror = () => {
+      if (es === src && src.readyState === EventSource.CLOSED) scheduleStreamRetry();
     };
   }
+
+  function scheduleStreamRetry() {
+    clearTimeout(streamRetryTimer);
+    const wait = Math.min(15000, 1000 * 2 ** Math.min(streamFails, 4));
+    streamFails += 1;
+    streamRetryTimer = setTimeout(async () => {
+      if (!presenceActive || (await sessionGone()) || !presenceActive) return;
+      connectStream(true);
+    }, wait);
+  }
+
+  // Conexão "aberta" mas sem nenhum sinal há tempo demais (o iPhone congela a
+  // aba e, quando volta, ela não percebe que a conexão morreu).
+  function checkStreamAlive() {
+    if (!presenceActive || document.visibilityState !== 'visible') return;
+    if (Date.now() - streamSeenAt > STREAM_STALE_MS) connectStream(true);
+  }
+
+  // Voltou pra tela ou a internet voltou: não espera o relógio.
+  function resumeChat() {
+    if (!presenceActive || document.visibilityState !== 'visible') return;
+    if (!es || es.readyState !== EventSource.OPEN || Date.now() - streamSeenAt > 20000) connectStream(true);
+    syncMessages();
+    flushOutbox();
+  }
+  document.addEventListener('visibilitychange', resumeChat);
+  window.addEventListener('pageshow', resumeChat);
+  window.addEventListener('online', resumeChat);
+
+  // Um 401 só vira "entre de novo" depois de confirmado em /api/me. Devolve
+  // true se a sessão acabou mesmo (o servidor reiniciou: as sessões só existem
+  // na memória dele).
+  function sessionGone() {
+    if (!sessionCheck) {
+      sessionCheck = (async () => {
+        try {
+          const res = await fetch(api('/api/me'));
+          if (!res.ok) return false;
+          const { authenticated } = await res.json();
+          if (authenticated) return false;
+          if (presenceActive) onSessionLost();
+          return true;
+        } catch (e) {
+          return false;
+        } finally {
+          sessionCheck = null;
+        }
+      })();
+    }
+    return sessionCheck;
+  }
+
+  function onSessionLost() {
+    if (es) es.close();
+    es = null;
+    clearTimeout(streamRetryTimer);
+    showLogin();
+    loginError.textContent = outbox.length
+      ? 'O chat reiniciou. Entre de novo: o que você escreveu está guardado e vai assim que entrar.'
+      : 'O chat reiniciou. Entre de novo pra continuar.';
+  }
+
+  // Única porta de entrada de mensagem nova na tela: conexão ao vivo, resposta
+  // do próprio envio e syncMessages passam por aqui. Devolve true se era nova.
+  function receiveMessage(m, opts) {
+    if (!m || !m.id) return false;
+    const wasPending = !!m.clientId && dropOutbox(m.clientId);
+    // A mesma mensagem chega por mais de um caminho: a lista autoritativa não
+    // pode ganhar ela duas vezes.
+    if (renderedIds.has(m.id)) return false;
+    const mine = sameName(m.sender, myName());
+    // Only auto-follow to the new message if the person was already at (or
+    // very near) the bottom - otherwise this would yank them away from older
+    // messages they're reading. A message they just sent is the exception.
+    const wasNearBottom = isNearBottom();
+    loadedMessages.push(m);
+    renderMessage(m, { animate: !!(opts && opts.animate) && !wasPending });
+    addMediaItemToTop(m);
+    if (!mine) {
+      hideTyping();
+      noteUnread();
+    }
+    if (wasNearBottom || mine) scrollToBottomWhenReady();
+    else updateScrollBtn();
+    return true;
+  }
+
+  // Resposta de um envio meu: mostra na hora, sem depender da conexão ao vivo.
+  // prevId = a mensagem logo antes da minha; se ela não está na tela, perdi algo.
+  function acceptSent(data) {
+    if (data && data.message) receiveMessage(data.message, { animate: true });
+    if (!data || !data.message || (data.prevId && !renderedIds.has(data.prevId))) syncMessages();
+  }
+
+  // Compara o fim da conversa no servidor com o que está na tela e acerta a
+  // diferença: mensagem que faltou, edição, exclusão, reação... Um pedido por
+  // vez; chamado no meio de outro, roda mais uma vez no final.
+  function syncMessages() {
+    if (syncJob) {
+      syncAgain = true;
+      return syncJob;
+    }
+    syncJob = (async () => {
+      try {
+        for (let round = 0; round < 3; round++) {
+          syncAgain = false;
+          if (!presenceActive || initialLoading) return;
+          await syncOnce();
+          if (!syncAgain) return;
+        }
+      } catch (e) {
+        // sem rede: a próxima reconexão ou batida de presença tenta de novo
+      } finally {
+        syncJob = null;
+      }
+    })();
+    return syncJob;
+  }
+
+  async function syncOnce() {
+    const seq = streamSeq;
+    const res = await fetch(api(`/api/messages?limit=${SYNC_LIMIT}`));
+    if (res.status === 401) sessionGone();
+    if (!res.ok) return;
+    let { messages, hasMore } = await res.json();
+    const last = loadedMessages[loadedMessages.length - 1];
+    if (last && !messages.some((m) => m.id === last.id)) {
+      // Ficou mais de SYNC_LIMIT mensagens pra trás: pega tudo desde a última.
+      const tail = await fetch(api(`/api/messages?from=${encodeURIComponent(last.id)}`));
+      if (tail.status === 404) {
+        await loadMessages(); // a conversa foi limpa nesse meio-tempo
+        return;
+      }
+      if (!tail.ok) return;
+      ({ messages, hasMore } = await tail.json());
+    }
+    mergeFromServer(messages, hasMore, streamSeq === seq);
+  }
+
+  // `fresh` = nenhum evento chegou durante a busca. Se chegou, o que a tela tem
+  // pode ser mais novo que esta resposta: só entram mensagens que faltam, e o
+  // resto fica pra próxima volta.
+  function mergeFromServer(server, hasMore, fresh) {
+    if (!fresh) syncAgain = true;
+    if (!loadedMessages.length) {
+      if (!server.length) return;
+      hasMoreOlder = !!hasMore;
+      server.forEach((m) => receiveMessage(m));
+      scrollToBottomWhenReady({ pin: true });
+      messagesReady = true;
+      return;
+    }
+    const inServer = new Map(server.map((m, i) => [m.id, i]));
+    const at = loadedMessages.findIndex((m) => inServer.has(m.id));
+    if (at === -1) {
+      syncAgain = true;
+      return;
+    }
+    const known = new Map(loadedMessages.map((m) => [m.id, m]));
+    // Mais antigas que o começo da tela não interessam (é papel da paginação).
+    const recent = at === 0 ? server.slice(inServer.get(loadedMessages[0].id)) : server;
+    const missing = recent.filter((m) => !known.has(m.id));
+    if (fresh) {
+      recent.forEach((m) => {
+        if (known.has(m.id)) applyServerState(known.get(m.id), m);
+      });
+    }
+    if (!missing.length) return;
+
+    // Caso comum: tudo que falta vem depois do que já está na tela.
+    const lastKnown = recent.reduce((acc, m, i) => (known.has(m.id) ? i : acc), -1);
+    const liveOnly = loadedMessages.slice(at).some((m) => !inServer.has(m.id));
+    if (!liveOnly && recent.indexOf(missing[0]) > lastKnown) {
+      missing.forEach((m) => receiveMessage(m, { animate: missing.length <= 3 }));
+      return;
+    }
+    // Faltou uma no meio: remonta a lista na ordem do servidor.
+    const nearBottom = isNearBottom();
+    const extras = loadedMessages.slice(at).filter((m) => !inServer.has(m.id));
+    loadedMessages = loadedMessages.slice(0, at)
+      .concat(recent.map((m) => known.get(m.id) || m), extras);
+    missing.forEach((m) => {
+      if (m.clientId) dropOutbox(m.clientId);
+      addMediaItemToTop(m);
+      if (!sameName(m.sender, myName())) noteUnread();
+    });
+    rerenderLoadedMessages();
+    if (nearBottom) scrollToBottomWhenReady();
+  }
+
+  function applyViewed(id, viewedAt) {
+    patchLoadedMessage(id, { viewedAt });
+    const row = messagesEl.querySelector(`[data-id="${id}"]`);
+    const label = row && row.querySelector('.ephemeral-locked .ephemeral-label');
+    if (label) label.textContent = 'Aberto';
+  }
+
+  // Mudanças numa mensagem que já está na tela - os mesmos acertos que os
+  // eventos da conexão ao vivo fazem, só onde houver diferença.
+  function applyServerState(old, m) {
+    const norm = (v) => (v == null || (Array.isArray(v) && !v.length) ? '' : JSON.stringify(v));
+    const changed = (k) => norm(old[k]) !== norm(m[k]);
+    const id = m.id;
+    if (m.deleted) {
+      if (old.deleted) return;
+      patchLoadedMessage(id, {
+        deleted: true, deletedBy: m.deletedBy, expiredEphemeral: !!m.expiredEphemeral, starredBy: undefined, reactions: undefined,
+      });
+      applyDeletedPlaceholder(id, m.expiredEphemeral, m.deletedBy || m.sender);
+      removeMediaItem(id);
+      removeFavItem(id);
+      return;
+    }
+    if (old.deleted) return;
+    if (changed('editedAt')) {
+      patchLoadedMessage(id, { text: m.text, editedAt: m.editedAt, edits: m.edits, linkPreview: undefined });
+      applyEdit(id, m.text);
+    }
+    if (changed('linkPreview') && m.linkPreview) {
+      patchLoadedMessage(id, { linkPreview: m.linkPreview });
+      applyLinkPreview(id, m.linkPreview);
+    }
+    if (changed('reactions')) {
+      patchLoadedMessage(id, { reactions: m.reactions });
+      applyReactions(id, m.reactions);
+    }
+    if (changed('starredBy')) {
+      patchLoadedMessage(id, { starredBy: m.starredBy });
+      applyStar(id, m.starredBy);
+    }
+    if (!!old.prive !== !!m.prive) applyPrive(id, m.prive || undefined);
+    if (changed('photoViews')) applyPhotoViews(id, m.photoViews);
+    if (m.viewedAt && !old.viewedAt) applyViewed(id, m.viewedAt);
+  }
+
+  // ---- fila de envio de texto ----
+  function newClientId() {
+    const b = new Uint8Array(12);
+    crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  function saveOutbox() {
+    try {
+      if (outbox.length) {
+        sessionStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox.map(({ cid, sender, text, replyToId, ts }) => ({ cid, sender, text, replyToId, ts }))));
+      } else {
+        sessionStorage.removeItem(OUTBOX_KEY);
+      }
+    } catch (e) { /* sem espaço/privado: segue só em memória */ }
+  }
+
+  function dropOutbox(cid) {
+    const n = outbox.length;
+    outbox = outbox.filter((i) => i.cid !== cid);
+    if (outbox.length === n) return false;
+    saveOutbox();
+    renderOutbox();
+    return true;
+  }
+
+  function renderOutbox() {
+    outboxEl.replaceChildren(...outbox.map((item) => {
+      const row = document.createElement('div');
+      row.className = `outbox-row is-${item.state}`;
+      row.dataset.cid = item.cid;
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble outbox-bubble';
+      const textEl = document.createElement('span');
+      textEl.className = 'bubble-text';
+      renderRich(textEl, item.text);
+      bubble.append(textEl, makeTimeEl(item.ts));
+      row.appendChild(bubble);
+      if (item.state !== 'sending') {
+        const status = document.createElement('div');
+        status.className = 'outbox-status';
+        const label = document.createElement('span');
+        label.textContent = item.state === 'failed' ? 'Não foi enviada.' : 'Ainda não foi. Tentando de novo…';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'retry';
+        retry.textContent = 'Tentar agora';
+        retry.addEventListener('click', () => {
+          item.state = 'sending';
+          renderOutbox();
+          flushOutbox();
+        });
+        const discard = document.createElement('button');
+        discard.type = 'button';
+        discard.textContent = 'Descartar';
+        discard.addEventListener('click', () => {
+          dropOutbox(item.cid);
+          updateEmptyState();
+        });
+        status.append(label, retry, discard);
+        row.appendChild(status);
+      }
+      return row;
+    }));
+  }
+
+  function queueText(sender, text, replyToId) {
+    outbox.push({ cid: newClientId(), sender, text, replyToId, ts: Date.now(), state: 'sending', tries: 0 });
+    saveOutbox();
+    renderOutbox();
+    updateEmptyState();
+    scrollToBottomWhenReady();
+    flushOutbox();
+  }
+
+  // Uma por vez, na ordem em que foram escritas. Falha de rede ou do servidor
+  // não desiste: espera um pouco (ou um resumeChat) e tenta de novo com o
+  // mesmo clientId.
+  async function flushOutbox() {
+    if (outboxBusy) {
+      if (outboxWake) outboxWake();
+      return;
+    }
+    outboxBusy = true;
+    try {
+      while (presenceActive) {
+        const item = outbox.find((i) => i.state !== 'failed');
+        if (!item) break;
+        const result = await postText(item);
+        if (result === 'done') continue;
+        item.state = result === 'refused' ? 'failed' : 'waiting';
+        renderOutbox();
+        if (isNearBottom()) scrollToBottom();
+        if (result !== 'retry') continue; // sessão caiu: presenceActive já é false
+        item.tries += 1;
+        await new Promise((resolve) => {
+          const go = () => {
+            clearTimeout(timer);
+            outboxWake = null;
+            resolve();
+          };
+          const timer = setTimeout(go, Math.min(15000, 1500 * 2 ** Math.min(item.tries - 1, 4)));
+          outboxWake = go;
+        });
+      }
+    } finally {
+      outboxBusy = false;
+    }
+  }
+
+  async function postText(item) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const res = await fetch(api('/api/messages'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender: item.sender, text: item.text, replyToId: item.replyToId, clientId: item.cid }),
+        signal: ctl.signal,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        acceptSent(data);
+        dropOutbox(item.cid);
+        return 'done';
+      }
+      if (res.status === 401) return (await sessionGone()) ? 'session' : 'retry';
+      return res.status === 400 || res.status === 413 ? 'refused' : 'retry';
+    } catch (e) {
+      return 'retry';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // ---- envio de arquivo ----
+  // Três tentativas; se não der, o arquivo fica guardado (só em memória) com o
+  // botão "Tentar de novo".
+  async function postMedia(form) {
+    for (let attempt = 0; ; attempt++) {
+      let status = 0;
+      try {
+        const res = await fetch(api('/api/media'), { method: 'POST', body: form });
+        status = res.status;
+        if (res.ok) {
+          acceptSent(await res.json());
+          return 'done';
+        }
+      } catch (e) {
+        status = 0; // rede
+      }
+      if (status === 401 && (await sessionGone())) return 'session';
+      if (status === 413) return 'too_large';
+      if (status === 400 || attempt >= 2) return 'failed';
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+
+  function renderFailedUploads() {
+    // A faixa encolhe a lista: quem estava no fim continua no fim.
+    if (isNearBottom()) requestAnimationFrame(scrollToBottom);
+    uploadFailedEl.replaceChildren();
+    uploadFailedEl.classList.toggle('hidden', !failedUploads.length);
+    if (!failedUploads.length) return;
+    const n = failedUploads.length;
+    const label = document.createElement('span');
+    label.textContent = n === 1 ? '1 arquivo não foi enviado.' : `${n} arquivos não foram enviados.`;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'retry';
+    retry.textContent = 'Tentar de novo';
+    retry.addEventListener('click', retryFailedUploads);
+    const discard = document.createElement('button');
+    discard.type = 'button';
+    discard.textContent = 'Descartar';
+    discard.addEventListener('click', () => {
+      failedUploads = [];
+      renderFailedUploads();
+    });
+    uploadFailedEl.append(label, retry, discard);
+  }
+
+  async function retryFailedUploads() {
+    const list = failedUploads;
+    failedUploads = [];
+    renderFailedUploads();
+    for (let i = 0; i < list.length; i++) {
+      uploadProgress.textContent = list.length > 1 ? `Enviando ${i + 1} de ${list.length}...` : 'Enviando de novo...';
+      uploadProgress.classList.remove('hidden');
+      if ((await postMedia(list[i])) !== 'done') failedUploads.push(list[i]);
+    }
+    uploadProgress.classList.add('hidden');
+    renderFailedUploads();
+  }
+
+  renderOutbox();
+
 
   async function checkAuth() {
     const res = await fetch(api('/api/me'));
@@ -3779,8 +4256,12 @@
     // servidor. Não segura a primeira pintura: as mensagens vêm em paralelo.
     loadBoot();
     loadGameAwards();
-    await loadMessages();
+    try {
+      await loadMessages();
+    } catch (e) { /* sem rede agora: syncMessages completa quando conectar */ }
+    if (chatScreen.classList.contains('hidden')) return; // sessão caiu na carga
     connectStream();
+    flushOutbox();
     textInput.focus();
   }
 
@@ -4021,6 +4502,7 @@
           body: JSON.stringify({ requesterName: sender, text }),
         });
         if (!res.ok) {
+          if (res.status === 401) sessionGone();
           const d = await res.json().catch(() => ({}));
           toast(d.message || 'Não foi possível editar a mensagem.');
         }
@@ -4053,16 +4535,8 @@
     }
     const replyToId = replyingTo ? replyingTo.id : undefined;
     clearReplyingTo();
-    try {
-      await fetch(api('/api/messages'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sender, text, replyToId }),
-      });
-    } catch (err) {
-      textInput.value = text;
-      syncTextInputUI();
-    }
+    // Aparece na tela na hora e só sai da fila quando o servidor confirmar.
+    queueText(sender, text, replyToId);
   });
 
   // Enter envia no desktop (mouse/trackpad); Shift+Enter quebra linha. No
@@ -4556,6 +5030,7 @@
       const form = new FormData();
       form.append('file', file);
       form.append('sender', sender);
+      form.append('clientId', newClientId());
       if (i === 0 && replyToId) form.append('replyToId', replyToId);
       if (wantsEphemeral) form.append('ephemeral', '1');
       if (meta) {
@@ -4571,22 +5046,17 @@
         }
       }
 
-      try {
-        const res = await fetch(api('/api/media'), { method: 'POST', body: form });
-        if (!res.ok) throw new Error('upload failed');
-      } catch (err) {
+      const result = await postMedia(form);
+      if (result === 'too_large') {
+        toast(`${file.name || 'Esse arquivo'} é grande demais pra mandar por aqui.`, 6000);
+      } else if (result !== 'done') {
+        failedUploads.push(form);
         failCount++;
       }
     }
 
-    if (failCount) {
-      uploadProgress.textContent = files.length > 1
-        ? `${files.length - failCount} de ${files.length} arquivos enviados. ${failCount} falharam.`
-        : 'Falha ao enviar arquivo.';
-      setTimeout(() => uploadProgress.classList.add('hidden'), 2500);
-    } else {
-      uploadProgress.classList.add('hidden');
-    }
+    uploadProgress.classList.add('hidden');
+    if (failCount) renderFailedUploads();
   }
 
   fileInput.addEventListener('change', () => {
@@ -5552,7 +6022,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sender, replyToId }),
       });
-      if (!res.ok) toast('Não foi possível enviar.');
+      if (res.ok) acceptSent(await res.json());
+      else {
+        if (res.status === 401) sessionGone();
+        toast('Não foi possível enviar.');
+      }
     } catch (e) {
       toast('Erro de conexão ao enviar.');
     } finally {
@@ -6830,6 +7304,7 @@
         sent += data.sent || 0;
       }
       toast(sent === 1 ? 'Mandado na conversa.' : `${sent} mandados na conversa.`);
+      syncMessages();
       return true;
     } catch (e) {
       toast(sent ? `${sent} mandados; o resto falhou: ${e.message}` : e.message, 6000);
@@ -7070,7 +7545,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sender, replyToId, url: item.url, width: item.width, height: item.height }),
       });
-      if (!res.ok) {
+      if (res.ok) acceptSent(await res.json());
+      else {
+        if (res.status === 401) sessionGone();
         const data = await res.json().catch(() => ({}));
         toast(data.message || 'Não foi possível enviar esse GIF.');
       }
@@ -7594,6 +8071,12 @@
   logoutBtn.addEventListener('click', async () => {
     await fetch(api('/api/logout'), { method: 'POST' });
     if (es) es.close();
+    clearTimeout(streamRetryTimer);
+    outbox = [];
+    saveOutbox();
+    renderOutbox();
+    failedUploads = [];
+    renderFailedUploads();
     showLogin();
   });
 

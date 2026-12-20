@@ -1192,6 +1192,22 @@ async function main() {
     r = await guest('POST', '/api/hermes', { text: 'oi' });
     check('sair encerra a sessão do Hermes', r.res.status === 401);
 
+    // v69: reenvio com o mesmo clientId não duplica; a presença diz qual é a
+    // última mensagem (é como a aba descobre que perdeu alguma).
+    const cid69 = 'smoke-client-id-1';
+    r = await juan('POST', '/api/messages', { sender: 'Juan', text: 'reenviada', clientId: cid69 });
+    const first69 = r.json.message;
+    check('envio devolve a mensagem, com clientId', r.res.status === 200 && first69.clientId === cid69 && 'prevId' in r.json, r.json);
+    r = await juan('POST', '/api/messages', { sender: 'Juan', text: 'reenviada', clientId: cid69 });
+    check('mesmo clientId devolve a mesma mensagem', r.res.status === 200 && r.json.message.id === first69.id, r.json);
+    r = await juan('GET', '/api/messages?limit=10');
+    check('…e só uma foi gravada', r.json.messages.filter((m) => m.text === 'reenviada').length === 1);
+    r = await juan('POST', '/api/messages', { sender: 'Juan', text: 'seguinte', clientId: 'x' });
+    check('clientId inválido é ignorado; prevId aponta a anterior', r.res.status === 200 && !r.json.message.clientId && r.json.prevId === first69.id, r.json);
+    const last69 = r.json.message.id;
+    r = await juan('POST', '/api/presence', { cid: 'smokecid69', name: 'Juan', state: 'active' });
+    check('presença informa a última mensagem', r.json.lastId === last69, r.json);
+
     // Por último de propósito: isto bloqueia o IP de teste por 10 minutos.
     const brute = makeClient();
     for (let i = 0; i < 5; i++) await brute('POST', '/api/login', { code: `errado-${i}` });

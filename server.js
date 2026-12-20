@@ -149,6 +149,13 @@ async function compatAudio(buf, mime, name) {
 const bus = new EventEmitter();
 bus.setMaxListeners(50);
 
+// v69: id da última mensagem da conversa (só o id, em memória). Vai na
+// resposta da batida de presença: se a aba não tem essa mensagem na tela, a
+// conexão ao vivo dela perdeu alguma coisa e ela busca o que falta.
+let lastMessageId = null;
+bus.on('message', (m) => { if (m && m.id) lastMessageId = m.id; });
+bus.on('cleared', () => { lastMessageId = null; });
+
 // In-memory only, by design (same spirit as sessions - "invalida a cada
 // restart do processo"): messageId -> pending setTimeout that will expire
 // a viewed ephemeral media. Lost on restart, but reconcileEphemeral() (see
@@ -906,6 +913,22 @@ function buildReplySnapshot(data, replyToId) {
   return result;
 }
 
+// v69: cada envio leva um clientId sorteado no navegador. Se a resposta se
+// perde no caminho, o cliente manda de novo com o MESMO id e o servidor
+// devolve a mensagem que já gravou, em vez de criar outra igual.
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
+function cleanClientId(v) {
+  return typeof v === 'string' && CLIENT_ID_RE.test(v) ? v : undefined;
+}
+function findByClientId(data, clientId) {
+  if (!clientId) return undefined;
+  const all = data.messages;
+  for (let i = all.length - 1, stop = Math.max(0, all.length - 1000); i >= stop; i--) {
+    if (all[i].clientId === clientId) return all[i];
+  }
+  return undefined;
+}
+
 // Paginação "mais recentes primeiro": sem parâmetros, devolve só o último
 // lote (as PAGE_SIZE mensagens mais novas); com ?before=<id> devolve o lote
 // imediatamente anterior a essa mensagem. O array no store já está em ordem
@@ -924,6 +947,7 @@ roomRouter.get('/api/messages', requireAuth, (req, res) => {
   try {
     const data = loadWithSessionKey(req);
     const all = data.messages;
+    lastMessageId = all.length ? all[all.length - 1].id : null;
 
     // ?from=<id>: salto pra uma mensagem específica ("Ir para a mensagem", na
     // aba Mídia). Devolve o RABO da conversa a partir dela - da mensagem-alvo
@@ -969,8 +993,12 @@ roomRouter.post('/api/messages', requireAuth, express.json(), (req, res) => {
   if (!sender || !String(sender).trim() || !text || !String(text).trim()) {
     return res.status(400).json({ error: 'invalid' });
   }
+  const clientId = cleanClientId(req.body.clientId);
   try {
     const data = loadWithSessionKey(req);
+    const already = findByClientId(data, clientId);
+    if (already) return res.json({ ok: true, message: sanitizeMessage(already) });
+    const prevId = data.messages.length ? data.messages[data.messages.length - 1].id : null;
     const message = {
       id: randomId(8),
       type: 'text',
@@ -978,13 +1006,14 @@ roomRouter.post('/api/messages', requireAuth, express.json(), (req, res) => {
       text: String(text).trim().slice(0, 8000),
       ts: Date.now(),
     };
+    if (clientId) message.clientId = clientId;
     const replyTo = buildReplySnapshot(data, replyToId);
     if (replyTo) message.replyTo = replyTo;
     data.messages.push(message);
     store.persist(req.session.key, data);
     const outbound = sanitizeMessage(message);
     bus.emit('message', outbound);
-    res.json({ ok: true, message: outbound });
+    res.json({ ok: true, message: outbound, prevId });
     // Fire-and-forget: never delays the response above, and any failure
     // just means no preview card ever shows up for this message.
     const linkMatch = message.text.match(URL_IN_TEXT_RE);
@@ -994,7 +1023,7 @@ roomRouter.post('/api/messages', requireAuth, express.json(), (req, res) => {
     }
   } catch (e) {
     console.error(e);
-    res.status(401).json({ error: 'unauthenticated' });
+    res.status(500).json({ error: 'server_error' });
   }
 });
 
@@ -1012,6 +1041,14 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
   const file = req.files && req.files.file && req.files.file[0];
   if (!file || !sender || !String(sender).trim()) {
     return res.status(400).json({ error: 'invalid' });
+  }
+  const clientId = cleanClientId(req.body.clientId);
+  if (clientId) {
+    // Reenvio de um arquivo que já entrou: nem converte o áudio de novo.
+    try {
+      const already = findByClientId(loadStoreOnly(req), clientId);
+      if (already) return res.json({ ok: true, message: sanitizeMessage(already) });
+    } catch (e) { /* segue pro caminho normal */ }
   }
   // Intrinsic width/height, read client-side (see readMediaMeta in
   // app.js) BEFORE upload and handed back with the message so the <img>/
@@ -1045,6 +1082,10 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
 
   try {
     const data = loadWithSessionKey(req);
+    // De novo aqui: o primeiro envio pode ter terminado durante a conversão.
+    const already = findByClientId(data, clientId);
+    if (already) return res.json({ ok: true, message: sanitizeMessage(already) });
+    const prevId = data.messages.length ? data.messages[data.messages.length - 1].id : null;
     const mediaId = randomId(16);
     store.saveMedia(req.session.key, mediaId, fileBuf);
     const message = {
@@ -1085,16 +1126,17 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
       store.saveMedia(req.session.key, thumbId, thumbFile.buffer);
       message.thumbId = thumbId;
     }
+    if (clientId) message.clientId = clientId;
     const replyTo = buildReplySnapshot(data, replyToId);
     if (replyTo) message.replyTo = replyTo;
     data.messages.push(message);
     store.persist(req.session.key, data);
     const outbound = sanitizeMessage(message);
     bus.emit('message', outbound);
-    res.json({ ok: true, message: outbound });
+    res.json({ ok: true, message: outbound, prevId });
   } catch (e) {
     console.error(e);
-    res.status(401).json({ error: 'unauthenticated' });
+    res.status(500).json({ error: 'server_error' });
   }
 });
 
@@ -3190,7 +3232,7 @@ roomRouter.post('/api/presence', requireAuth, express.json({ type: ['application
   if (!PRESENCE_CID_RE.test(String(cid || ''))) return res.status(400).json({ error: 'invalid' });
   ensurePresenceLoaded(req.session.key);
   presence.beat(String(cid), { name, state, device, key: req.session.key });
-  res.json({ ok: true, presence: presence.current });
+  res.json({ ok: true, presence: presence.current, lastId: lastMessageId });
 });
 
 // "Tirar da lista" no painel de quem está aqui (v56): apaga o visto por
@@ -3287,7 +3329,10 @@ roomRouter.get('/api/stream', requireAuth, (req, res) => {
     name: myPresenceName, device: q.device, state: q.state, key: req.session.key,
   });
 
-  const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000);
+  // v69: evento de verdade (e não comentário ": ping", que o navegador não
+  // mostra pra página): é por ele que a aba percebe uma conexão aberta mas
+  // muda e reconecta sozinha (STREAM_STALE_MS no app.js).
+  const keepAlive = setInterval(() => res.write('event: ping\ndata: {}\n\n'), 15000);
 
   req.on('close', () => {
     clearInterval(keepAlive);

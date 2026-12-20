@@ -1,5 +1,16 @@
 [
   {
+    "version": "v69",
+    "date": "2026-12-20",
+    "title": "Nada mais se perde",
+    "items": [
+      "As mensagens do outro chegam sem precisar atualizar a página, mesmo depois de bloquear a tela, trocar de app ou a internet cair.",
+      "O que você manda aparece na hora e fica na tela até ir de verdade. Se falhar, o chat tenta de novo sozinho, sem duplicar.",
+      "Foto, vídeo ou áudio que não foi ganha o botão \"Tentar de novo\".",
+      "Quando o chat reinicia, ele avisa e pede o código de novo, e manda o que você tinha escrito."
+    ]
+  },
+  {
     "version": "v68",
     "date": "2026-12-20",
     "title": "Álbum Privê 🥵",

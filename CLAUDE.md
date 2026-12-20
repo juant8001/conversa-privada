@@ -652,3 +652,31 @@ flag.
 - Substitui a aba Privê das favoritas e o tile borrado da v66 (`favMode` saiu).
 - Só front-end: publicar não reinicia o servidor.
 - Teste: `~/Developer/pc54-tools/v68/ui-test-v68.js [chromium|webkit]`.
+
+## v69 (nada se perde: envio e conexão ao vivo)
+
+- **O defeito**: (1) o envio não olhava `res.ok`, então um 401 (todo restart do
+  servidor derruba as sessões) ou 502 engolia a mensagem; (2) o SSE não repete
+  evento perdido e ninguém buscava o que passou durante uma queda; (3) com
+  resposta de erro o `EventSource` fecha de vez; (4) no iPhone a conexão volta
+  "aberta" mas morta. Tudo só se resolvia recarregando a página.
+- **Envio de texto**: `queueText` → `outbox` (bolha em `#outbox`, sempre a
+  última por `order`) → `flushOutbox`, um por vez e em ordem, até o servidor
+  confirmar. As pendentes (e só elas) ficam em `sessionStorage` pra aguentar um
+  reload; sair do chat apaga. Arquivo: `postMedia` tenta 3x e depois guarda em
+  `failedUploads` (só memória) com "Tentar de novo".
+- **Sem duplicar**: cada envio leva `clientId`; `findByClientId` no servidor
+  devolve a mensagem já gravada. Tipo novo de envio que tenta de novo sozinho
+  tem que mandar `clientId` também.
+- **Receber**: toda mensagem nova entra por `receiveMessage` (SSE, resposta do
+  envio e sync). `syncMessages` compara o fim da conversa com a tela e acerta o
+  que falta (inclusive edição, exclusão, reação); roda ao (re)conectar, ao
+  voltar pra tela, quando `/api/presence` devolve um `lastId` que a tela não
+  tem e quando o `prevId` do envio não está na tela. Campo novo que mude em
+  mensagem já mandada tem que entrar em `applyServerState`.
+- **Conexão**: o servidor manda `event: ping` a cada 15s; sem sinal por
+  `STREAM_STALE_MS` a aba reconecta. `scheduleStreamRetry` cobre o caso em que
+  o navegador desiste. `sessionGone` confirma o 401 em `/api/me` e só então
+  mostra a tela do código.
+- Teste: `~/Developer/pc54-tools/v69/ui-test-v69.js [chromium|webkit]` (um
+  proxy no papel do túnel derruba, congela e devolve 502; reinicia o servidor).

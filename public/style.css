@@ -3827,3 +3827,17 @@ body::before {
 
 /* Aba Mídia (v68): privê sai da grade geral e fica só no álbum dela, nítida. */
 #media-grid .media-tile.is-prive { display: none; }
+
+/* Mensagens ainda não confirmadas pelo servidor (v69). `order` deixa a fila
+   sempre embaixo da última mensagem, sem depender da posição no DOM. */
+.outbox { order: 1; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; max-width: 78%; }
+.outbox:empty { display: none; }
+.outbox-row { display: flex; flex-direction: column; align-items: flex-end; max-width: 100%; margin-top: 6px; }
+.outbox-bubble { background: var(--bubble-me); border-color: var(--bubble-me-border); border-bottom-right-radius: 6px; opacity: 0.65; }
+.outbox-status { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 12px; font-size: 13px; color: var(--muted); }
+.outbox-status button, .upload-failed button {
+  background: none; border: 0; padding: 10px 2px; font: inherit; color: var(--muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.outbox-status .retry, .upload-failed .retry { color: var(--accent); }
+.upload-failed { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 14px; font-size: 13px; color: var(--text); flex-shrink: 0; }
+.upload-failed.hidden { display: none; }
