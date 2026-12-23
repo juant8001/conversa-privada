@@ -1,5 +1,16 @@
 [
   {
+    "version": "v70",
+    "date": "2026-12-23",
+    "title": "Vídeo grande agora vai",
+    "items": [
+      "Dá pra mandar vídeos e arquivos de até 2 GB. Antes, tudo acima de 100 MB era recusado.",
+      "O envio mostra a porcentagem. Se a internet cair, continua de onde parou.",
+      "Vídeo longo começa a tocar mais rápido.",
+      "Durante um envio grande, deixe a conversa aberta na tela: no iPhone, trocar de app pausa o envio."
+    ]
+  },
+  {
     "version": "v69",
     "date": "2026-12-20",
     "title": "Nada mais se perde",

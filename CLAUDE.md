@@ -29,7 +29,8 @@ Portuguese too.
   build step. To iterate on the UI, run `npm start` with a hand-made `.env`
   and hit `http://127.0.0.1:4177/c/<slug>`.
 
-Useful env vars: `PORT`, `ROOM_SLUG`, `DATA_DIR`, `MAX_UPLOAD_MB` (default 300),
+Useful env vars: `PORT`, `ROOM_SLUG`, `DATA_DIR`, `MAX_UPLOAD_MB` (default 300,
+one request), `MAX_BIG_UPLOAD_MB` (default 2048, upload in parts, v70),
 `EPHEMERAL_STALE_MS` (default 180000), `COOKIE_INSECURE=1` (drop `Secure` flag so
 cookies work over plain-HTTP localhost).
 
@@ -451,8 +452,6 @@ flag.
   `GET /api/vault/thumb/:id|file/:id` (Range). Sending decrypts with the vault
   key and re-encrypts with the room key as a normal message.
 - `scripts/cofre-zip-original.js <out.zip>` recovers the original zip.
-- `/api/media` keeps the last big (>8 MB) decrypted file for 2 min so
-  Safari's Range requests don't decrypt a huge video over and over.
 
 ## v54 (edição, presença, backup, changelog)
 
@@ -680,3 +679,20 @@ flag.
   mostra a tela do código.
 - Teste: `~/Developer/pc54-tools/v69/ui-test-v69.js [chromium|webkit]` (um
   proxy no papel do túnel derruba, congela e devolve 502; reinicia o servidor).
+
+## v70 (arquivo grande em pedaços)
+
+- **O defeito**: o túnel da Cloudflare recusa (413) qualquer pedido com mais de
+  100 MB, então o `MAX_UPLOAD_MB=300` nunca valeu de fora do Mac. Nenhuma rota
+  nova pode depender de um pedido maior que isso.
+- **Envio**: arquivo acima de `BIG_FILE_BYTES` (20 MB, `app.js`) vai em pedaços
+  de 5 MB: `POST /api/uploads` (abre ou retoma pelo `clientId`) → `PUT
+  /api/uploads/:id/:n` → `POST /api/media` com `uploadId` no lugar do arquivo.
+  `lib/big-upload.js` guarda os pedaços cifrados em `data/tmp-uploads/`, que é
+  limpa quando o servidor sobe. Restart no meio = 404 `upload_gone` = o cliente
+  recomeça sozinho. `failedUploads` agora guarda `{form, file}`.
+- **Leitura**: mídia acima de 8 MB sai do disco em stream, decifrando só o
+  trecho do Range (`decryptRangeStream`, AES-CTR a partir do bloco pedido, sem
+  conferir a tag do GCM). O cache em memória (`bigMediaCache`) saiu.
+- Teste: `~/Developer/pc54-tools/v70/ui-test-v70.js [chromium|webkit]` (proxy
+  com o limite de 100 MB) e `dois-gb.js` (memória e integridade com 2 GB).

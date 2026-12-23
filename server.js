@@ -13,6 +13,7 @@ const archiver = require('archiver');
 const { Presence, nameKey: presenceKey } = require('./lib/presence');
 const { loadChangelog } = require('./lib/changelog');
 const { EventEmitter } = require('events');
+const { pipeline } = require('stream');
 
 const { Store, WrongCodeError } = require('./lib/store');
 const auth = require('./lib/auth');
@@ -22,6 +23,7 @@ const stickerLinks = require('./lib/sticker-links');
 const waFavorites = require('./lib/whatsapp-favorites');
 const waLinks = require('./lib/whatsapp-links');
 const vault = require('./lib/vault');
+const { BigUploads, PART_BYTES } = require('./lib/big-upload');
 const audioCompat = require('./lib/audio-compat');
 const { imageSize } = require('./lib/image-size');
 const gameAwardsData = require('./lib/game-awards');
@@ -35,6 +37,9 @@ const HOST = process.env.HOST || '127.0.0.1';
 const ROOM_SLUG = process.env.ROOM_SLUG;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_UPLOAD_MB = parseInt(process.env.MAX_UPLOAD_MB || '300', 10);
+// Teto do envio em pedaços (v70). O MAX_UPLOAD_MB vale pra um pedido só, e por
+// fora o túnel ainda corta em 100 MB.
+const MAX_BIG_UPLOAD_MB = parseInt(process.env.MAX_BIG_UPLOAD_MB || '2048', 10);
 // Visualização única (v67): não tem mais prazo. A mídia fica enquanto a pessoa
 // estiver com ela aberta e some quando fecha (POST .../view-done). Isto aqui é
 // só a rede de segurança pra quando o aparelho some sem avisar (bateria,
@@ -1027,6 +1032,54 @@ roomRouter.post('/api/messages', requireAuth, express.json(), (req, res) => {
   }
 });
 
+// ---- arquivo grande em pedaços (v70, ver lib/big-upload.js) ----
+// 1) POST /api/uploads abre (ou retoma) e diz quais pedaços já chegaram;
+// 2) PUT /api/uploads/:id/:n manda cada um; 3) POST /api/media com `uploadId`
+// no lugar do arquivo cria a mensagem pelo caminho de sempre.
+const bigUploads = new BigUploads(DATA_DIR);
+
+roomRouter.post('/api/uploads', requireAuth, (req, res) => {
+  const { name, type, size } = req.body || {};
+  if (!Number.isSafeInteger(size) || size <= 0) return res.status(400).json({ error: 'invalid' });
+  if (size > MAX_BIG_UPLOAD_MB * 1024 * 1024) {
+    return res.status(413).json({ error: 'too_large', maxMb: MAX_BIG_UPLOAD_MB });
+  }
+  try {
+    // Os pedaços e o arquivo pronto existem juntos por um instante.
+    const disk = fs.statfsSync(DATA_DIR);
+    if (disk.bavail * disk.bsize < size * 2 + 1024 ** 3) return res.status(507).json({ error: 'disk_full' });
+    const up = bigUploads.start({
+      clientId: cleanClientId(req.body.clientId),
+      name: String(name || 'arquivo').slice(0, 200),
+      mime: /^[\w.+-]+\/[\w.+-]+(;.*)?$/.test(type || '') ? String(type).slice(0, 120) : 'application/octet-stream',
+      size,
+    });
+    if (!up) return res.status(429).json({ error: 'busy' });
+    res.json({ id: up.id, partBytes: PART_BYTES, count: up.count, have: [...up.have] });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'server_error' });
+  }
+});
+
+roomRouter.put('/api/uploads/:id/:n', requireAuth, express.raw({ type: () => true, limit: PART_BYTES }), async (req, res) => {
+  const up = bigUploads.get(req.params.id);
+  if (!up) return res.status(404).json({ error: 'upload_gone' });
+  const n = /^\d{1,5}$/.test(req.params.n) ? parseInt(req.params.n, 10) : -1;
+  if (n < 0 || n >= up.count || !Buffer.isBuffer(req.body) || req.body.length !== bigUploads.partLength(up, n)) {
+    return res.status(400).json({ error: 'invalid' });
+  }
+  try {
+    await bigUploads.savePart(up, n, req.session.key, req.body);
+    res.json({ ok: true });
+  } catch (e) {
+    // Envio encerrado no meio (a pasta dele já foi apagada).
+    if (!bigUploads.get(up.id)) return res.status(404).json({ error: 'upload_gone' });
+    console.error(e);
+    res.status(500).json({ error: 'server_error' });
+  }
+});
+
 // upload.fields (e não .single) porque além do arquivo em si o cliente manda
 // uma miniatura JPEG que ele mesmo gera num <canvas> antes de enviar (ver
 // readMediaMeta em app.js). Consequência: req.file não existe mais nesta
@@ -1038,8 +1091,9 @@ const uploadMediaFields = upload.fields([
 
 roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) => {
   const { sender, replyToId, ephemeral } = req.body || {};
-  const file = req.files && req.files.file && req.files.file[0];
-  if (!file || !sender || !String(sender).trim()) {
+  const sent = req.files && req.files.file && req.files.file[0];
+  const uploadId = req.body && req.body.uploadId;
+  if ((!sent && !uploadId) || !sender || !String(sender).trim()) {
     return res.status(400).json({ error: 'invalid' });
   }
   const clientId = cleanClientId(req.body.clientId);
@@ -1050,6 +1104,9 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
       if (already) return res.json({ ok: true, message: sanitizeMessage(already) });
     } catch (e) { /* segue pro caminho normal */ }
   }
+  const big = sent ? null : bigUploads.get(uploadId);
+  if (!sent && (!big || !bigUploads.complete(big))) return res.status(404).json({ error: 'upload_gone' });
+  const file = sent || { mimetype: big.mime, originalname: big.name };
   // Intrinsic width/height, read client-side (see readMediaMeta in
   // app.js) BEFORE upload and handed back with the message so the <img>/
   // <video> can reserve the right box on first paint instead of jumping
@@ -1068,13 +1125,26 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
   else if (mime.startsWith('video/')) type = 'video';
   else if (mime.startsWith('audio/')) type = 'audio';
   let fileBuf = file.buffer;
+  let fileSize = big ? big.size : fileBuf.length;
   let fileName = file.originalname || 'arquivo';
   // Converte ANTES de ler a conversa: o await no meio de um
   // load -> push -> persist perderia uma mensagem que chegasse enquanto isso.
-  if (type === 'audio') {
+  const mediaId = randomId(16);
+  if (big) {
+    try {
+      await store.saveMediaParts(req.session.key, mediaId, bigUploads.parts(big, req.session.key), big.size);
+    } catch (e) {
+      // Outro pedido igual terminou primeiro e já limpou os pedaços.
+      if (!bigUploads.get(big.id)) return res.status(404).json({ error: 'upload_gone' });
+      console.error(e);
+      return res.status(500).json({ error: 'server_error' });
+    }
+  } else if (type === 'audio') {
+    // (áudio que veio em pedaços é convertido depois, ao ser pedido: fixOldAudio)
     const conv = await compatAudio(fileBuf, mime, fileName);
     if (conv) {
       fileBuf = conv.buf;
+      fileSize = fileBuf.length;
       mime = conv.mime;
       fileName = conv.filename;
     }
@@ -1084,10 +1154,12 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
     const data = loadWithSessionKey(req);
     // De novo aqui: o primeiro envio pode ter terminado durante a conversão.
     const already = findByClientId(data, clientId);
-    if (already) return res.json({ ok: true, message: sanitizeMessage(already) });
+    if (already) {
+      if (big) store.deleteMediaFile(mediaId);
+      return res.json({ ok: true, message: sanitizeMessage(already) });
+    }
     const prevId = data.messages.length ? data.messages[data.messages.length - 1].id : null;
-    const mediaId = randomId(16);
-    store.saveMedia(req.session.key, mediaId, fileBuf);
+    if (!big) store.saveMedia(req.session.key, mediaId, fileBuf);
     const message = {
       id: randomId(8),
       type,
@@ -1095,7 +1167,7 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
       mediaId,
       filename: String(fileName).slice(0, 200),
       mimeType: mime,
-      size: fileBuf.length,
+      size: fileSize,
       ts: Date.now(),
     };
     if (mediaWidth && mediaHeight) {
@@ -1131,11 +1203,15 @@ roomRouter.post('/api/media', requireAuth, uploadMediaFields, async (req, res) =
     if (replyTo) message.replyTo = replyTo;
     data.messages.push(message);
     store.persist(req.session.key, data);
+    if (big) bigUploads.drop(big);
     const outbound = sanitizeMessage(message);
     bus.emit('message', outbound);
     res.json({ ok: true, message: outbound, prevId });
   } catch (e) {
     console.error(e);
+    // Os pedaços continuam guardados pra próxima tentativa (depois do drop a
+    // mensagem já está gravada e o arquivo é dela).
+    if (big && bigUploads.get(big.id)) store.deleteMediaFile(mediaId);
     res.status(500).json({ error: 'server_error' });
   }
 });
@@ -3027,21 +3103,10 @@ roomRouter.post('/api/clear', requireAuth, (req, res) => {
 // Serve tanto o arquivo original (mediaId) quanto a miniatura (thumbId) -
 // os dois são só blobs cifrados em data/media/, o que muda é o Content-Type
 // e o nome sugerido.
-// Vídeo grande decifrado fica 2 minutos em memória: o Safari pede o arquivo
-// em vários pedaços (Range) e decifrar centenas de MB a cada pedaço trava.
-let bigMediaCache = null; // { id, buf, at }
-function loadMediaCached(req, id) {
-  if (bigMediaCache && bigMediaCache.id === id && Date.now() - bigMediaCache.at < 120000) {
-    bigMediaCache.at = Date.now();
-    return bigMediaCache.buf;
-  }
-  const buf = store.loadMedia(req.session.key, id);
-  if (buf.length > 8 * 1024 * 1024) bigMediaCache = { id, buf, at: Date.now() };
-  return buf;
-}
-setInterval(() => {
-  if (bigMediaCache && Date.now() - bigMediaCache.at > 120000) bigMediaCache = null;
-}, 30000).unref();
+// Acima disto o arquivo sai direto do disco, decifrando só o trecho pedido
+// (v70): o Safari pede vídeo em vários pedaços (Range) e abrir centenas de MB
+// na memória a cada pedaço travava o chat inteiro.
+const STREAM_MEDIA_BYTES = 8 * 1024 * 1024;
 
 // Áudio antigo que já está na conversa em Ogg/WebM: na primeira vez que
 // alguém pede, converte pra .m4a, troca o blob (mesmo id) e corrige o tipo
@@ -3073,7 +3138,6 @@ function fixOldAudio(req, id, entry) {
     }
     if (changed) store.persist(req.session.key, data);
     mediaIndexCache = null;
-    if (bigMediaCache && bigMediaCache.id === id) bigMediaCache = null;
     return conv;
   })().finally(() => audioFixInflight.delete(id));
   audioFixInflight.set(id, job);
@@ -3090,7 +3154,14 @@ roomRouter.get('/api/media/:id', requireAuth, async (req, res) => {
       const conv = await fixOldAudio(req, req.params.id, entry);
       if (conv) entry = { mimeType: conv.mime, filename: conv.filename };
     }
-    const buf = loadMediaCached(req, req.params.id);
+    const total = store.mediaSize(req.params.id);
+    const send = (start, end) => {
+      if (total <= STREAM_MEDIA_BYTES) return res.send(store.loadMedia(req.session.key, req.params.id).subarray(start, end + 1));
+      const steps = store.mediaRange(req.session.key, req.params.id, start, end);
+      res.setHeader('Content-Length', end - start + 1);
+      // Player que fecha ou pula pra outro ponto corta no meio: é normal.
+      return pipeline(...steps, res, () => {});
+    };
     // A miniatura é sempre JPEG (foi gerada por canvas.toBlob). Usar o
     // mimeType da mensagem aqui entregaria "video/mp4" pra thumb de um vídeo
     // e o <img> da grade não renderizaria nada.
@@ -3107,10 +3178,8 @@ roomRouter.get('/api/media/:id', requireAuth, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     // Suporte a Range (206): o Safari (iPhone e Mac) exige isso pra tocar
     // <audio>/<video> - ele pede "bytes=0-1" primeiro e, se recebe 200 com
-    // o arquivo inteiro, desiste e mostra o player com erro. Como o blob já
-    // está decifrado em memória, é só fatiar o buffer.
+    // o arquivo inteiro, desiste e mostra o player com erro.
     res.setHeader('Accept-Ranges', 'bytes');
-    const total = buf.length;
     const range = req.headers.range;
     const rm = range && /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
     if (rm && (rm[1] !== '' || rm[2] !== '')) {
@@ -3129,9 +3198,9 @@ roomRouter.get('/api/media/:id', requireAuth, async (req, res) => {
       }
       res.status(206);
       res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-      return res.send(buf.subarray(start, end + 1));
+      return send(start, end);
     }
-    res.send(buf);
+    send(0, total - 1);
   } catch (e) {
     res.status(401).end();
   }

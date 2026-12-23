@@ -341,7 +341,10 @@ function makeClient() {
     const headers = { ...(opts && opts.headers) };
     if (cookie) headers.Cookie = cookie;
     let payload;
-    if (body instanceof FormData) payload = body;
+    if (opts && opts.rawBody) {
+      headers['Content-Type'] = 'application/octet-stream';
+      payload = opts.rawBody;
+    } else if (body instanceof FormData) payload = body;
     else if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
@@ -753,6 +756,53 @@ async function main() {
     r = await teo('GET', `/api/media/${ephVMedia}`, undefined, { raw: true });
     check('vídeo some ao fechar', r.res.status === 404);
     r = await juan('POST', '/api/media', form({ sender: 'Juan', ephemeral: '1', file: { buffer: FAKE_MP4, type: 'video/mp4', name: 'v2.mp4' } }));
+
+    console.log('\n# v70: arquivo grande em pedaços');
+    const BIG = crypto.randomBytes(12 * 1024 * 1024 + 7);
+    const put = (who, id, n, buf) => who('PUT', `/api/uploads/${id}/${n}`, form({}), { rawBody: buf });
+    const bigInfo = { clientId: 'smoke-big-0001', name: 'férias.mp4', type: 'video/mp4', size: BIG.length };
+    r = await anon('POST', '/api/uploads', bigInfo);
+    check('sem sessão não abre envio', r.res.status === 401);
+    r = await juan('POST', '/api/uploads', { ...bigInfo, size: 3 * 1024 ** 3 });
+    check('acima do teto = 413 com o limite', r.res.status === 413 && r.json.maxMb === 2048, r.json);
+    r = await juan('POST', '/api/uploads', { ...bigInfo, size: -1 });
+    check('tamanho inválido = 400', r.res.status === 400);
+    r = await juan('POST', '/api/uploads', bigInfo);
+    const up = r.json;
+    const cut = (n) => BIG.subarray(n * up.partBytes, (n + 1) * up.partBytes);
+    check('abre o envio', r.res.status === 200 && up.count === 3 && up.have.length === 0, up);
+    r = await anon('PUT', `/api/uploads/${up.id}/0`);
+    check('sem sessão não manda pedaço', r.res.status === 401);
+    r = await put(juan, up.id, 0, cut(0));
+    check('pedaço entra', r.res.status === 200);
+    r = await put(juan, up.id, 1, cut(0).subarray(1));
+    check('pedaço de tamanho errado = 400', r.res.status === 400);
+    r = await put(juan, up.id, 3, cut(2));
+    check('pedaço que não existe = 400', r.res.status === 400);
+    r = await juan('POST', '/api/media', form({ sender: 'Juan', clientId: bigInfo.clientId, uploadId: up.id }));
+    check('faltando pedaço não vira mensagem', r.res.status === 404);
+    r = await juan('POST', '/api/uploads', bigInfo);
+    check('retoma de onde parou', r.json.id === up.id && r.json.have.join() === '0', r.json);
+    await put(juan, up.id, 2, cut(2));
+    await put(juan, up.id, 1, cut(1));
+    const tmpUp = path.join(DATA_DIR, 'tmp-uploads', up.id);
+    check('pedaço fica cifrado no disco', !fs.readFileSync(path.join(tmpUp, '0')).includes(BIG.subarray(0, 32)));
+    r = await juan('POST', '/api/media', form({ sender: 'Juan', clientId: bigInfo.clientId, uploadId: up.id, width: 10, height: 20, duration: 9 }));
+    const bigMsg = r.json && r.json.message;
+    check('vira mensagem de vídeo', r.res.status === 200 && bigMsg.type === 'video' && bigMsg.size === BIG.length && bigMsg.filename === 'férias.mp4' && bigMsg.duration === 9, r.json);
+    check('pedaços apagados depois', !fs.existsSync(tmpUp));
+    r = await juan('POST', '/api/media', form({ sender: 'Juan', clientId: bigInfo.clientId, uploadId: up.id }));
+    check('reenvio não duplica', r.res.status === 200 && r.json.message.id === bigMsg.id);
+    r = await teo('GET', `/api/media/${bigMsg.mediaId}`, undefined, { raw: true });
+    check('baixa inteiro igual ao original', r.res.status === 200 && r.buf.equals(BIG));
+    for (const [a, b] of [[0, 1], [5, 40], [16, 31], [8388601, 9000003], [BIG.length - 3, BIG.length - 1]]) {
+      r = await teo('GET', `/api/media/${bigMsg.mediaId}`, undefined, { raw: true, headers: { Range: `bytes=${a}-${b}` } });
+      check(`trecho ${a}-${b} certo`, r.res.status === 206 && r.buf.equals(BIG.subarray(a, b + 1)) && r.res.headers.get('content-range') === `bytes ${a}-${b}/${BIG.length}`);
+    }
+    r = await teo('GET', `/api/media/${bigMsg.mediaId}`, undefined, { raw: true, headers: { Range: 'bytes=-10' } });
+    check('final do arquivo certo', r.buf.equals(BIG.subarray(-10)));
+    r = await juan('POST', `/api/messages/${bigMsg.id}/delete`, { requesterName: 'Juan' });
+    check('apagar tira o arquivo do disco', r.res.status === 200 && !fs.existsSync(path.join(DATA_DIR, 'media', `${bigMsg.mediaId}.enc`)));
 
     console.log('\n# v54: changelog no chat');
     writeChangelog(['t2', 't1']);

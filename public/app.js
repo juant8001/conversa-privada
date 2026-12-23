@@ -4111,9 +4111,20 @@
   // ---- envio de arquivo ----
   // Três tentativas; se não der, o arquivo fica guardado (só em memória) com o
   // botão "Tentar de novo".
-  async function postMedia(form) {
+  // Arquivo grande (job.file, v70) vai antes em pedaços: o túnel recusa pedido
+  // com mais de 100 MB. Depois o form só leva o uploadId no lugar do arquivo.
+  const BIG_FILE_BYTES = 20 * 1024 * 1024;
+
+  async function postMedia(job, onProgress) {
+    const { form, file } = job;
+    let restarts = 0;
     for (let attempt = 0; ; attempt++) {
       let status = 0;
+      if (file) {
+        const up = await uploadParts(job, onProgress || (() => {}));
+        if (!up.id) return up.result;
+        form.set('uploadId', up.id);
+      }
       try {
         const res = await fetch(api('/api/media'), { method: 'POST', body: form });
         status = res.status;
@@ -4126,9 +4137,87 @@
       }
       if (status === 401 && (await sessionGone())) return 'session';
       if (status === 413) return 'too_large';
+      // O servidor reiniciou e perdeu os pedaços: recomeça, sem gastar tentativa.
+      if (status === 404 && file && restarts++ < 2) { attempt -= 1; continue; }
       if (status === 400 || attempt >= 2) return 'failed';
       await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
     }
+  }
+
+  // Manda o que falta do arquivo e devolve { id }, ou { result } se não deu.
+  // Cada pedaço que entra zera a contagem de falhas, então uma internet ruim
+  // só atrasa. "Tentar de novo" continua de onde parou (mesmo clientId).
+  async function uploadParts(job, onProgress) {
+    const { form, file } = job;
+    let up = null;
+    let misses = 0;
+    const stopWake = keepScreenOn(); // tela apagada pausa o envio no iPhone
+    const call = async (path, opts, ms) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      try {
+        const res = await fetch(api(path), { ...opts, signal: ctl.signal });
+        return { status: res.status, body: await res.json().catch(() => ({})) };
+      } catch (e) {
+        return { status: 0, body: {} };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    try {
+      for (;;) {
+        let r;
+        if (!up) {
+          r = await call('/api/uploads', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clientId: form.get('clientId'), name: file.name, type: file.type, size: file.size }),
+          }, 20000);
+          if (r.status === 200) {
+            up = { ...r.body, have: new Set(r.body.have) };
+          } else if (r.status === 413) {
+            job.maxMb = r.body.maxMb;
+            return { result: 'too_large' };
+          } else if (r.status === 507) return { result: 'disk_full' };
+          else if (r.status === 400) return { result: 'failed' };
+        } else {
+          let n = 0;
+          while (up.have.has(n)) n += 1;
+          if (n >= up.count) return { id: up.id };
+          const from = n * up.partBytes;
+          r = await call(`/api/uploads/${up.id}/${n}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: file.slice(from, from + up.partBytes),
+          }, 180000);
+          if (r.status === 200) up.have.add(n);
+          else if (r.status === 404) up = null;
+        }
+        if (r.status === 200) {
+          misses = 0;
+          onProgress(up.have.size / up.count);
+          continue;
+        }
+        if (r.status === 401 && (await sessionGone())) return { result: 'session' };
+        misses += 1;
+        if (misses > 6) return { result: 'failed' };
+        await new Promise((done) => setTimeout(done, Math.min(15000, 1000 * 2 ** (misses - 1))));
+      }
+    } finally {
+      stopWake();
+    }
+  }
+
+  function uploadRefusedText(job, result) {
+    const name = (job.file && job.file.name) || 'Esse arquivo';
+    if (result === 'disk_full') return `Não coube: o Mac está sem espaço pra guardar ${name}.`;
+    const max = job.maxMb ? ` O máximo é ${job.maxMb >= 1024 ? `${Math.round(job.maxMb / 102.4) / 10} GB`.replace('.', ',') : `${job.maxMb} MB`}.` : '';
+    return `${name} é grande demais pra mandar por aqui.${max}`;
+  }
+
+  function showUploadPercent(label) {
+    // Na frente, pra um nome de arquivo comprido não empurrar a porcentagem pra fora.
+    return (part) => { uploadProgress.textContent = part >= 1 ? 'Guardando...' : `${Math.floor(part * 100)}% · ${label}`; };
   }
 
   function renderFailedUploads() {
@@ -4160,9 +4249,12 @@
     failedUploads = [];
     renderFailedUploads();
     for (let i = 0; i < list.length; i++) {
-      uploadProgress.textContent = list.length > 1 ? `Enviando ${i + 1} de ${list.length}...` : 'Enviando de novo...';
+      const label = list.length > 1 ? `Enviando ${i + 1} de ${list.length}...` : 'Enviando de novo...';
+      uploadProgress.textContent = label;
       uploadProgress.classList.remove('hidden');
-      if ((await postMedia(list[i])) !== 'done') failedUploads.push(list[i]);
+      const result = await postMedia(list[i], showUploadPercent(label));
+      if (result === 'too_large') toast(uploadRefusedText(list[i], result), 6000);
+      else if (result !== 'done') failedUploads.push(list[i]);
     }
     uploadProgress.classList.add('hidden');
     renderFailedUploads();
@@ -5020,15 +5112,17 @@
     let failCount = 0;
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      uploadProgress.textContent = files.length > 1
+      const label = files.length > 1
         ? `Enviando ${i + 1} de ${files.length}...`
         : (file.type.startsWith('audio/') ? 'Enviando áudio...' : `Enviando ${file.name}...`);
+      uploadProgress.textContent = label;
       uploadProgress.classList.remove('hidden');
 
       const meta = await readMediaMeta(file);
 
       const form = new FormData();
-      form.append('file', file);
+      const job = { form, file: file.size > BIG_FILE_BYTES ? file : null };
+      if (!job.file) form.append('file', file);
       form.append('sender', sender);
       form.append('clientId', newClientId());
       if (i === 0 && replyToId) form.append('replyToId', replyToId);
@@ -5046,11 +5140,11 @@
         }
       }
 
-      const result = await postMedia(form);
-      if (result === 'too_large') {
-        toast(`${file.name || 'Esse arquivo'} é grande demais pra mandar por aqui.`, 6000);
+      const result = await postMedia(job, showUploadPercent(label));
+      if (result === 'too_large' || result === 'disk_full') {
+        toast(uploadRefusedText(job, result), 6000);
       } else if (result !== 'done') {
-        failedUploads.push(form);
+        failedUploads.push(job);
         failCount++;
       }
     }
