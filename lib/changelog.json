@@ -1,5 +1,14 @@
 [
   {
+    "version": "v71",
+    "date": "2026-12-24",
+    "title": "O microfone voltou",
+    "items": [
+      "O botão do microfone tinha parado de funcionar: tocava e nada acontecia. Agora grava e manda áudio de novo.",
+      "Se uma ligação ou a tela bloqueada cortar a gravação, o que já foi gravado é enviado e o cronômetro para."
+    ]
+  },
+  {
     "version": "v70",
     "date": "2026-12-23",
     "title": "Vídeo grande agora vai",

@@ -696,3 +696,12 @@ flag.
   conferir a tag do GCM). O cache em memória (`bigMediaCache`) saiu.
 - Teste: `~/Developer/pc54-tools/v70/ui-test-v70.js [chromium|webkit]` (proxy
   com o limite de 100 MB) e `dois-gb.js` (memória e integridade com 2 GB).
+
+## v71 (microfone mudo desde a v61)
+
+- A câmera própria (v61) declarou `startRecording`/`stopRecording` no mesmo
+  escopo do `app.js` em que já existiam as do áudio; a última declaração vence,
+  sem erro nenhum, e o microfone parou de responder. As da câmera agora são
+  `startCamRecording`/`stopCamRecording`. **Nome de função no `app.js` tem que
+  ser único**: é uma IIFE só. Conferir (não pode sair nada):
+  `grep -oE "^  (async )?function \w+" public/app.js | awk '{print $NF}' | sort | uniq -d`

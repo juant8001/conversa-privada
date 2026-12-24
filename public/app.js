@@ -4799,6 +4799,10 @@
     const mimeType = (mediaRecorder && mediaRecorder.mimeType) || (chunks[0] && chunks[0].type) || 'audio/webm';
     const elapsedMs = Date.now() - recordStartTs;
     recordedChunks = [];
+    // O sistema também para a gravação sozinho (ligação, tela bloqueada), sem
+    // passar pelo stopRecording: o cronômetro tem que morrer aqui.
+    clearInterval(recordTimerInterval);
+    recordTimerInterval = null;
     if (recordStream) {
       recordStream.getTracks().forEach((t) => t.stop());
       recordStream = null;
@@ -5488,7 +5492,10 @@
     camTimer.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   }
 
-  function startRecording() {
+  // Nome próprio de propósito: com o mesmo nome da gravação de áudio do
+  // composer, esta aqui (declarada depois) tomava o lugar daquela e o botão
+  // do microfone não fazia nada (v61 a v70).
+  function startCamRecording() {
     if (!CAM.stream || CAM.recorder || CAM.review) return;
     if (!window.MediaRecorder) {
       camHint('Este navegador não grava vídeo aqui. Use a câmera do sistema.', 2600);
@@ -5526,7 +5533,7 @@
     paintCam();
   }
 
-  function stopRecording() {
+  function stopCamRecording() {
     if (CAM.recorder && CAM.recorder.state !== 'inactive') {
       try { CAM.recorder.stop(); } catch (_) { /* ok */ }
     }
@@ -5540,8 +5547,8 @@
   camShutter.addEventListener('click', () => {
     if (CAM.review) return;
     if (CAM.mode === 'photo') takePhoto();
-    else if (CAM.recorder) stopRecording();
-    else startRecording();
+    else if (CAM.recorder) stopCamRecording();
+    else startCamRecording();
   });
   camFlashBtn.addEventListener('click', () => {
     CAM.flash = !CAM.flash;
@@ -5591,7 +5598,7 @@
   document.addEventListener('visibilitychange', () => {
     if (!camOpen) return;
     if (document.hidden) {
-      if (CAM.recorder) stopRecording();
+      if (CAM.recorder) stopCamRecording();
       return;
     }
     const track = CAM.stream && CAM.stream.getVideoTracks()[0];
